@@ -1,0 +1,700 @@
+/* oxlint-disable t3code/no-untranslated-copy -- custom agent harness UI */
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { isWebUrl } from "@t3tools/shared/url";
+import { useNavigate } from "@tanstack/react-router";
+import {
+  ArrowLeftIcon,
+  ArrowUpRightIcon,
+  CheckCircle2Icon,
+  CheckIcon,
+  ChevronRightIcon,
+  CircleDotIcon,
+  InboxIcon,
+  PlusIcon,
+} from "lucide-react";
+import { useState } from "react";
+import { readIssueListPreferences } from "../../components/issue/issueListPreferences";
+import { PullRequestGlyph } from "../../components/pullRequest/pullRequestIcons";
+import { readPullRequestListPreferences } from "../../components/pullRequest/pullRequestListPreferences";
+import { Button } from "../../components/ui/button";
+import {
+  Dialog,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "../../components/ui/dialog";
+import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
+import { isElectron } from "../../env";
+import { Input } from "../../components/ui/input";
+import { Kbd } from "../../components/ui/kbd";
+import { Spinner } from "../../components/ui/spinner";
+import {
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from "../../components/ui/select";
+import { Textarea } from "../../components/ui/textarea";
+import { toastManager } from "../../components/ui/toast";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { useProjects } from "../../state/entities";
+import { serverEnvironment } from "../../state/server";
+import { buildThreadRouteParams } from "../../threadRoutes";
+import {
+  buildInboxEnrichPrompt,
+  buildInboxOptionPrompt,
+  sendMessageToCoordinator,
+} from "../coordinatorBridge";
+import {
+  formatRelativeTime,
+  formatShortTimestamp,
+  useHarnessSourceControlSummary,
+  useUnifiedInbox,
+} from "../harnessData";
+import { useHarnessStore } from "../harnessStore";
+import type { HarnessInboxItem, HarnessInboxOption, UnifiedInboxEntry } from "../types";
+import { HarnessMessage, useMessageDraft } from "./HarnessMessage";
+
+const PullRequestIcon = PullRequestGlyph.pullRequest;
+const NO_PROJECT_SENTINEL = "__none__";
+
+function isWaitingEntry(entry: UnifiedInboxEntry): boolean {
+  return entry.source !== "custom" || (entry.category === "decision" && !entry.chosenOptionKey);
+}
+
+function badgeLabel(entry: UnifiedInboxEntry): string {
+  if (entry.status === "enriching") return "Enriching…";
+  if (entry.source === "approval") return "Approval";
+  if (entry.source === "workflow") return "Workflow";
+  if (entry.source === "custom" && entry.chosenOptionKey) return "Sent";
+  if (entry.category === "decision" || entry.source !== "custom") return "Decision";
+  return "Task";
+}
+
+export interface HarnessInboxPanelProps {
+  readonly mode?: "panel" | "page" | undefined;
+}
+
+export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
+  const navigate = useNavigate();
+  const selectedKey = useHarnessStore((s) => s.selectedInboxKey);
+  const select = useHarnessStore((s) => s.setSelectedInboxKey);
+  const add = useHarnessStore((s) => s.addInboxItem);
+  const update = useHarnessStore((s) => s.updateInboxItem);
+  const done = useHarnessStore((s) => s.markInboxDone);
+  const coordinator = useHarnessStore((s) => s.coordinator);
+  const coordinatorSettings = useHarnessStore((s) => s.coordinatorSettings);
+  const maxWorkers = useHarnessStore((s) => s.maxWorkers);
+  const projects = useProjects();
+  const {
+    entries,
+    workerData: { nowMs },
+  } = useUnifiedInbox({ enabled: true });
+  const source = useHarnessSourceControlSummary({ enabled: true });
+  const [showDetail, setShowDetail] = useState(
+    () => selectedKey !== null && entries.some((e) => e.key === selectedKey),
+  );
+  const [composeOpen, setComposeOpen] = useState(false);
+  const [title, setTitle] = useState("");
+  const [project, setProject] = useState("");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [choosingKey, setChoosingKey] = useState<string | null>(null);
+
+  const waitingEntries = entries.filter(isWaitingEntry);
+  const taskEntries = entries.filter((entry) => !isWaitingEntry(entry));
+  const orderedEntries = [...waitingEntries, ...taskEntries];
+  const active = orderedEntries.find((e) => e.key === selectedKey) ?? orderedEntries[0];
+  const message = useMessageDraft(active?.key ?? "");
+  const reason = useMessageDraft(active?.key ?? "");
+  const selectedItem = useHarnessStore((s) =>
+    active?.source === "custom" ? s.inboxItems.find((item) => item.id === active.id) : undefined,
+  );
+
+  const enrich = async (item: HarnessInboxItem) => {
+    if (!coordinator || busy) return;
+    setBusy(true);
+    update(item.id, { status: "enriching" });
+    try {
+      const result = await sendMessageToCoordinator(buildInboxEnrichPrompt(item), {
+        successTitle: `Sent to ${coordinator.alias}`,
+      });
+      if (result.ok)
+        update(
+          item.id,
+          { lastSentAt: new Date().toISOString() },
+          `Sent to ${coordinator.alias} for enrichment`,
+        );
+      else update(item.id, { status: "open" }, "Not sent. Try again.");
+    } catch {
+      update(item.id, { status: "open" }, "Failed to send. Try again.");
+      toastManager.add({ type: "error", title: "Task saved, but could not be sent." });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const createItem = () => {
+    if (busy || !title.trim()) return;
+    const created = add({ title, context: note, ...(project ? { projectName: project } : {}) });
+    setTitle("");
+    setNote("");
+    setProject("");
+    setComposeOpen(false);
+    setShowDetail(true);
+    if (coordinator && coordinatorSettings.autoEnrichInbox) void enrich(created);
+    else toastManager.add({ type: "success", title: "Saved to Inbox" });
+  };
+
+  const choose = async (entry: UnifiedInboxEntry, option: HarnessInboxOption) => {
+    if (busy || (option.requireReason && !reason.value.trim())) return;
+    setBusy(true);
+    setChoosingKey(option.key);
+    try {
+      if (entry.workflowRun) {
+        const { environmentId, runId, waitName } = entry.workflowRun;
+        const result = await runAtomCommand(
+          appAtomRegistry,
+          serverEnvironment.answerWorkflowQuestion,
+          {
+            environmentId,
+            input: {
+              runId,
+              name: waitName,
+              choice: option.label,
+              ...(reason.value.trim() ? { reason: reason.value.trim() } : {}),
+            },
+          },
+          { reportFailure: false },
+        );
+        if (result._tag === "Failure")
+          toastManager.add({ type: "error", title: "Failed to submit workflow answer" });
+        else {
+          reason.setValue("");
+          setShowDetail(false);
+          toastManager.add({ type: "success", title: "Workflow answer submitted" });
+        }
+      } else if (selectedItem) {
+        const res = await sendMessageToCoordinator(
+          buildInboxOptionPrompt(selectedItem, option, {
+            maxWorkers,
+            settings: coordinatorSettings,
+          }),
+        );
+        if (res.ok) {
+          const now = new Date().toISOString();
+          update(
+            selectedItem.id,
+            {
+              lastSentAt: now,
+              chosenOptionKey: option.key,
+              chosenOptionLabel: option.label,
+              chosenAt: now,
+            },
+            `Choice sent · ${option.key.toUpperCase()}: ${option.label}`,
+          );
+        }
+      }
+    } finally {
+      setChoosingKey(null);
+      setBusy(false);
+    }
+  };
+
+  const reply = async () => {
+    if (!active || busy || !message.value.trim()) return;
+    setBusy(true);
+    try {
+      const body = [
+        `[Inbox ${active.id}] ${message.value.trim()}`,
+        `Item: ${active.title}`,
+        active.links[0] ? `Link: ${active.links[0].url}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+      const result = await sendMessageToCoordinator(body);
+      if (result.ok) {
+        if (active.source === "custom")
+          update(
+            active.id,
+            { lastSentAt: new Date().toISOString() },
+            `Message sent · ${message.value.trim().slice(0, 80)}`,
+          );
+        message.setValue("");
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const renderEntryRow = (entry: UnifiedInboxEntry) => {
+    const waiting = isWaitingEntry(entry);
+    const isSent = entry.source === "custom" && Boolean(entry.chosenOptionKey);
+    const tone =
+      entry.status === "enriching"
+        ? undefined
+        : isSent
+          ? "live"
+          : entry.urgency === "urgent" || waiting
+            ? "attention"
+            : undefined;
+    return (
+      <button
+        key={entry.key}
+        type="button"
+        className="harness-choice"
+        aria-pressed={active?.key === entry.key}
+        onClick={() => {
+          select(entry.key);
+          setShowDetail(true);
+        }}
+      >
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center justify-between gap-1 text-xs text-muted-foreground">
+            <span data-tone={tone}>{badgeLabel(entry)}</span>
+            <span>{formatRelativeTime(entry.updatedAt, nowMs)}</span>
+          </span>
+          <span className="my-1 line-clamp-2 font-medium">{entry.title}</span>
+          <span className="block truncate text-xs text-muted-foreground">{entry.originLabel}</span>
+        </span>
+      </button>
+    );
+  };
+
+  return (
+    <div className="harness-ui harness-panel flex min-h-0 flex-1 flex-col" lang="en">
+      {mode === "page" ? (
+        <WorkspacePageHeader
+          electron={isElectron}
+          className="justify-between border-b border-border"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <InboxIcon className="harness-ink size-4 shrink-0" />
+            <h1 className="truncate text-sm font-semibold">Inbox</h1>
+            {entries.length > 0 ? <span className="harness-count">{entries.length}</span> : null}
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">
+            <Button variant="default" size="xs" onClick={() => setComposeOpen(true)}>
+              <PlusIcon />
+              New
+            </Button>
+          </div>
+        </WorkspacePageHeader>
+      ) : (
+        <div className="harness-panel-header justify-between">
+          <div className="flex min-w-0 items-center gap-2">
+            <InboxIcon className="harness-ink size-4 shrink-0" />
+            <h2 className="truncate text-sm font-semibold">Inbox</h2>
+            {entries.length > 0 ? <span className="harness-count">{entries.length}</span> : null}
+          </div>
+          <Button variant="default" size="xs" onClick={() => setComposeOpen(true)}>
+            <PlusIcon />
+            New
+          </Button>
+        </div>
+      )}
+
+      <div className="harness-inbox-global-bar" aria-label="All repositories">
+        <span className="text-xs font-medium text-muted-foreground">All repos</span>
+        <div className="flex items-center gap-1">
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={() => {
+              void navigate({
+                to: "/pull-requests",
+                search: {
+                  ...readPullRequestListPreferences(),
+                  environmentId: undefined,
+                  projectId: undefined,
+                },
+              });
+            }}
+          >
+            <PullRequestIcon />
+            <span>PRs</span>
+            {source.reviewPrCount > 0 ? (
+              <span className="harness-count">{source.reviewPrCount}</span>
+            ) : null}
+          </Button>
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={() => {
+              void navigate({
+                to: "/issues",
+                search: {
+                  ...readIssueListPreferences(),
+                  hideProjects: undefined,
+                },
+              });
+            }}
+          >
+            <CircleDotIcon />
+            <span>Issues</span>
+            {source.openIssueCount > 0 ? (
+              <span className="harness-count">{source.openIssueCount}</span>
+            ) : null}
+          </Button>
+        </div>
+      </div>
+
+      {active ? (
+        <div className="harness-inbox" data-detail={showDetail && active.key === selectedKey}>
+          <div className="harness-inbox-list harness-scroll space-y-3">
+            {waitingEntries.length > 0 ? (
+              <section className="space-y-1" aria-label="Waiting on you">
+                <div className="flex items-center justify-between px-2 pt-1 text-2xs font-semibold tracking-wider text-muted-foreground uppercase">
+                  <span>Waiting on you</span>
+                  <span className="harness-count" data-tone="attention">
+                    {waitingEntries.length}
+                  </span>
+                </div>
+                {waitingEntries.map(renderEntryRow)}
+              </section>
+            ) : null}
+            {taskEntries.length > 0 ? (
+              <section className="space-y-1" aria-label="Tasks">
+                <div className="flex items-center justify-between px-2 pt-1 text-2xs font-semibold tracking-wider text-muted-foreground uppercase">
+                  <span>Tasks</span>
+                  <span className="harness-count">{taskEntries.length}</span>
+                </div>
+                {taskEntries.map(renderEntryRow)}
+              </section>
+            ) : null}
+          </div>
+          <div className="harness-inbox-detail">
+            <div
+              key={active.key}
+              className="harness-scroll min-h-0 flex-1 space-y-4 overflow-y-auto p-4 sm:p-5"
+            >
+              <div className="harness-back">
+                <Button
+                  variant="ghost-muted"
+                  size="xs"
+                  onClick={() => {
+                    setShowDetail(false);
+                    select(null);
+                  }}
+                >
+                  <ArrowLeftIcon />
+                  Back to list
+                </Button>
+              </div>
+              <div>
+                <h3 className="text-lg font-semibold tracking-tight">{active.title}</h3>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {active.originLabel} · {formatShortTimestamp(active.updatedAt)}
+                </p>
+              </div>
+              {active.ask && active.ask !== active.title && (
+                <p className="harness-callout">{active.ask}</p>
+              )}
+              {active.threadRef && (
+                <Button
+                  variant="default"
+                  size="sm"
+                  onClick={() => {
+                    if (!active.threadRef) return;
+                    void navigate({
+                      to: "/$environmentId/$threadId",
+                      params: buildThreadRouteParams(active.threadRef),
+                    });
+                  }}
+                >
+                  Open thread{active.source !== "custom" ? " & respond" : ""}
+                  <ArrowUpRightIcon />
+                </Button>
+              )}
+              {active.context && active.context !== active.ask && (
+                <p className="whitespace-pre-wrap leading-relaxed">{active.context}</p>
+              )}
+              {active.status === "enriching" && (
+                <p className="text-xs text-muted-foreground" role="status">
+                  Waiting for suggestions from coordinator…
+                </p>
+              )}
+              {selectedItem && coordinator && !selectedItem.options.length && (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  disabled={
+                    busy ||
+                    (active.status === "enriching" && nowMs - Date.parse(active.updatedAt) < 120000)
+                  }
+                  onClick={() => void enrich(selectedItem)}
+                >
+                  {active.status === "enriching"
+                    ? "Resend"
+                    : `Ask ${coordinator.alias} for options`}
+                </Button>
+              )}
+              {active.links
+                .filter((link) => isWebUrl(link.url))
+                .map((link) => (
+                  <a
+                    className="flex items-center gap-2 text-sm underline underline-offset-4"
+                    data-tone="ink"
+                    key={link.url}
+                    href={link.url}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {link.label}
+                    <ArrowUpRightIcon />
+                  </a>
+                ))}
+              {active.options.length > 0 && (
+                <section className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="font-medium">
+                      {active.workflowRun
+                        ? "Answer workflow"
+                        : `Send choice to ${coordinator?.alias ?? "coordinator"}`}
+                    </h4>
+                    {active.chosenOptionKey && coordinator ? (
+                      <Button
+                        variant="ghost-muted"
+                        size="xs"
+                        onClick={() => {
+                          void navigate({
+                            to: "/$environmentId/$threadId",
+                            params: buildThreadRouteParams({
+                              environmentId: coordinator.environmentId,
+                              threadId: coordinator.threadId,
+                            }),
+                          });
+                        }}
+                      >
+                        Open {coordinator.alias}
+                        <ArrowUpRightIcon />
+                      </Button>
+                    ) : null}
+                  </div>
+                  {active.chosenOptionKey ? (
+                    <div
+                      role="status"
+                      className="flex flex-wrap items-center gap-1.5 text-xs font-medium"
+                      data-tone="live"
+                    >
+                      <CheckCircle2Icon className="size-3.5 shrink-0" />
+                      <span>Choice sent ({active.chosenOptionKey.toUpperCase()})</span>
+                      {active.chosenAt ? (
+                        <span className="font-normal text-muted-foreground">
+                          · {formatRelativeTime(active.chosenAt, nowMs)}
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {active.options.some((option) => option.requireReason) && (
+                    <div>
+                      <span className="mb-1 block text-xs text-muted-foreground">
+                        Reason for choices that require one
+                      </span>
+                      <Input
+                        size="sm"
+                        value={reason.value}
+                        onChange={(e) => reason.setValue(e.target.value)}
+                      />
+                    </div>
+                  )}
+                  {active.options.map((opt) => {
+                    const isChosen = active.chosenOptionKey === opt.key;
+                    const isSending = choosingKey === opt.key;
+                    const hasChoice = Boolean(active.chosenOptionKey);
+                    return (
+                      <button
+                        key={opt.key}
+                        className="harness-choice harness-option"
+                        type="button"
+                        aria-pressed={isChosen}
+                        data-chosen={isChosen ? "true" : undefined}
+                        data-dimmed={hasChoice && !isChosen ? "true" : undefined}
+                        disabled={
+                          busy ||
+                          isChosen ||
+                          (!active.workflowRun && !coordinator) ||
+                          (opt.requireReason && !reason.value.trim())
+                        }
+                        onClick={() => void choose(active, opt)}
+                      >
+                        <Kbd variant="outline">{opt.key.toUpperCase()}</Kbd>
+                        <span className="min-w-0 flex-1">
+                          <span className="font-medium">{opt.label}</span>
+                          {opt.requireReason && (
+                            <span className="block text-xs" data-tone="attention">
+                              Reason required
+                            </span>
+                          )}
+                          {opt.description && (
+                            <span className="mt-1 block text-xs text-muted-foreground">
+                              {opt.description}
+                            </span>
+                          )}
+                        </span>
+                        {isSending ? (
+                          <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+                            <Spinner className="size-3" />
+                            Sending…
+                          </span>
+                        ) : isChosen ? (
+                          <span
+                            className="flex shrink-0 items-center gap-1 text-xs font-medium"
+                            data-tone="live"
+                          >
+                            <CheckIcon className="size-3.5" />
+                            Sent
+                          </span>
+                        ) : (
+                          <ChevronRightIcon />
+                        )}
+                      </button>
+                    );
+                  })}
+                </section>
+              )}
+              {active.history.length > 0 && (
+                <details className="text-xs text-muted-foreground">
+                  <summary className="cursor-pointer py-2 font-medium">
+                    History ({active.history.length})
+                  </summary>
+                  {active.history.map((h) => (
+                    <p key={`${h.at}-${h.text}`} className="mb-1">
+                      {formatShortTimestamp(h.at)} · {h.text}
+                    </p>
+                  ))}
+                </details>
+              )}
+            </div>
+            <div className="harness-footer">
+              <HarnessMessage
+                {...message}
+                busy={busy}
+                onSend={() => void reply()}
+                leadingActions={
+                  selectedItem ? (
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      disabled={busy}
+                      onClick={() => {
+                        done(active.id);
+                        select(null);
+                        setShowDetail(false);
+                      }}
+                    >
+                      <CheckIcon />
+                      Mark done
+                    </Button>
+                  ) : undefined
+                }
+              />
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="harness-empty">
+          <InboxIcon className="size-6" />
+          <p className="text-foreground">Inbox is empty</p>
+          <Button variant="outline" size="sm" onClick={() => setComposeOpen(true)}>
+            <PlusIcon />
+            Add task
+          </Button>
+        </div>
+      )}
+
+      <Dialog
+        open={composeOpen}
+        onOpenChange={(open) => {
+          setComposeOpen(open);
+        }}
+      >
+        <DialogPopup bottomStickOnMobile={false}>
+          <form
+            className="flex min-h-0 flex-1 flex-col"
+            onSubmit={(e) => {
+              e.preventDefault();
+              createItem();
+            }}
+          >
+            <DialogHeader>
+              <DialogTitle>Add task</DialogTitle>
+              <DialogDescription>
+                {coordinator
+                  ? coordinatorSettings.autoEnrichInbox
+                    ? `${coordinator.alias} will enrich this task with context and clickable options.`
+                    : "Saved locally (auto-enrich is off in Coordinator settings)."
+                  : "Saved locally on this device. Connect a coordinator to request suggestions."}
+              </DialogDescription>
+            </DialogHeader>
+            <DialogPanel>
+              <div>
+                <label htmlFor="harness-inbox-title" className="mb-1.5 block text-sm font-medium">
+                  Title
+                </label>
+                <Input
+                  id="harness-inbox-title"
+                  autoFocus
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="What needs to be done?"
+                  required
+                />
+              </div>
+              <div>
+                <span className="mb-1.5 block text-sm font-medium">Project</span>
+                <Select
+                  value={project || NO_PROJECT_SENTINEL}
+                  onValueChange={(value) => {
+                    if (!value || value === NO_PROJECT_SENTINEL) setProject("");
+                    else setProject(value);
+                  }}
+                >
+                  <SelectTrigger aria-label="Project">
+                    <SelectValue>{project || "No project"}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup alignItemWithTrigger={false}>
+                    <SelectItem value={NO_PROJECT_SENTINEL}>No project</SelectItem>
+                    {projects.map((p) => (
+                      <SelectItem key={`${p.environmentId}:${p.id}`} value={p.title}>
+                        {p.title}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
+              <div>
+                <label htmlFor="harness-inbox-notes" className="mb-1.5 block text-sm font-medium">
+                  Notes
+                </label>
+                <Textarea
+                  id="harness-inbox-notes"
+                  rows={4}
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  placeholder="Context or supporting links (optional)"
+                />
+              </div>
+            </DialogPanel>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setComposeOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="default" disabled={busy || !title.trim()}>
+                {coordinator && coordinatorSettings.autoEnrichInbox
+                  ? `Save & send to ${coordinator.alias}`
+                  : "Save to Inbox"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogPopup>
+      </Dialog>
+    </div>
+  );
+}
+
+export default HarnessInboxPanel;

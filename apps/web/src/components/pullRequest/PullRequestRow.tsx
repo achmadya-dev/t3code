@@ -216,7 +216,7 @@ function PullRequestRowImpl({
       data-pull-request-stats-key={statsKey}
       data-pull-request-key={statsKey}
       className={cn(
-        "flex items-center rounded-md [content-visibility:auto] [contain-intrinsic-block-size:56.5px]",
+        "flex items-center rounded-md [content-visibility:auto] [contain-intrinsic-block-size:56.5px] @max-md/pr-list:flex-col @max-md/pr-list:items-stretch",
         selected
           ? "bg-accent forced-colors:outline-2 forced-colors:outline-solid forced-colors:-outline-offset-2"
           : "hover:bg-accent/60",
@@ -349,15 +349,17 @@ function PullRequestRowImpl({
         />
       </button>
       {hostActions.size > 0 ? (
-        <PullRequestSpeedActions
-          entry={entry}
-          hostActions={hostActions}
-          terminology={terminology}
-          onActed={onActed}
-          closing={closing}
-          sweeping={sweeping}
-          {...(onCloseSweepStart ? { onCloseSweepStart } : {})}
-        />
+        <div className="shrink-0 @max-md/pr-list:flex @max-md/pr-list:justify-end @max-md/pr-list:px-3 @max-md/pr-list:pb-2">
+          <PullRequestSpeedActions
+            entry={entry}
+            hostActions={hostActions}
+            terminology={terminology}
+            onActed={onActed}
+            closing={closing}
+            sweeping={sweeping}
+            {...(onCloseSweepStart ? { onCloseSweepStart } : {})}
+          />
+        </div>
       ) : null}
     </div>
   );

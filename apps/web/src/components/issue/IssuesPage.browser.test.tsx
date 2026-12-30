@@ -214,10 +214,9 @@ describe("IssuesPage selection", () => {
       </RegistryContext>,
     );
     await expect.element(screen.getByText("Could not load issues")).toBeVisible();
-    expect(screen.container.textContent).not.toContain("pull requests");
-    expect(
-      screen.container.querySelector('[data-slot="empty-media"] svg.lucide-circle-dot'),
-    ).not.toBeNull();
+    const modal = document.querySelector("[data-app-modal]") ?? document.body;
+    expect(modal.textContent).not.toContain("pull requests");
+    expect(modal.querySelector('[data-slot="empty-media"] svg.lucide-circle-dot')).not.toBeNull();
   });
 
   it("hides the issue panel when Back clears the selection and reopens it on Forward", async () => {

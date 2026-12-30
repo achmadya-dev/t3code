@@ -38,7 +38,7 @@ import type {
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { useAtomValue } from "@effect/atom-react";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
-import { ArrowDownUpIcon, LayersIcon, Plug2Icon } from "lucide-react";
+import { ArrowDownUpIcon, LayersIcon, PanelRightIcon, Plug2Icon } from "lucide-react";
 import { T, useGT, useMessages } from "gt-react";
 
 import { useEffect, useEffectEvent, useRef, useState, type ComponentProps } from "react";
@@ -111,9 +111,12 @@ import { resolveShortcutCommand, shortcutLabelForCommand } from "~/keybindings";
 import { registerCommands } from "~/shortcuts/dispatcher";
 import { isRightPanelShortcutBlockedByContextMenu } from "~/shortcuts/rightPanelShortcuts";
 import { isTerminalFocused } from "~/lib/terminalFocus";
-import { PanelLayoutControls, RightPanelMaximizeControl } from "../chat/PanelLayoutControls";
+import { RightPanelMaximizeControl } from "../chat/PanelLayoutControls";
+import { AppRouteModal, AppRouteModalClose } from "../AppRouteModal";
+import { getAppModalReturnThreadTarget, useCloseAppModal } from "../sidebar/mainAppLocation";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Button } from "../ui/button";
-import { SidebarInset, useMobileSidebarSheetMounted } from "../ui/sidebar";
+import { useMobileSidebarSheetMounted } from "../ui/sidebar";
 import { useLiveRefresh } from "~/hooks/useLiveRefresh";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { useActiveCopyReferenceReader } from "~/hooks/useActiveCopyReferenceTarget";
@@ -221,6 +224,7 @@ export function PullRequestsPage() {
   const statsPolicy: PullRequestStatsPolicy =
     sort === "ready" || sort === "largest" || sort === "smallest" ? "eager" : "visible";
   const navigate = useNavigate({ from: "/pull-requests" });
+  const closeAppModal = useCloseAppModal();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const [hostReads, setHostReads] = useState<ReadonlyMap<EnvironmentId, PullRequestHostRead>>(
@@ -1318,33 +1322,49 @@ export function PullRequestsPage() {
       onSubmit={(query) => openPullRequestReference(query) || submitQuery(query)}
     />
   );
-  const panelToggleControls = (
-    <PanelLayoutControls
-      showTerminalControl={false}
-      showThreadPanelControl={false}
-      terminalAvailable={false}
-      terminalOpen={false}
-      terminalShortcutLabel={null}
-      threadPanelOpen={false}
-      threadPanelPresentation="inline"
-      threadPanelShortcutLabel={null}
-      onToggleThreadPanel={() => undefined}
-      rightPanelAvailable={rightPanelAvailable}
-      rightPanelOpen={rightPanelState.isOpen}
-      rightPanelShortcutLabel={shortcutLabelForCommand(keybindings, "rightPanel.toggle")}
-      rightPanelUnavailableLabel={gt`Select a pull request first`}
-      onToggleTerminal={() => undefined}
-      onToggleRightPanel={toggleRightPanel}
-    />
-  );
+  const returnThreadTarget = getAppModalReturnThreadTarget();
+  const canOpenInThreadPanel = returnThreadTarget?.kind === "server";
+  const openPullRequestInPanel = () => {
+    if (returnThreadTarget?.kind !== "server") return;
+    const panels = useRightPanelStore.getState();
+    if (activePullRequestSurface) {
+      panels.openPullRequest(returnThreadTarget.threadRef, {
+        ...(activePullRequestSurface.environmentId
+          ? { environmentId: activePullRequestSurface.environmentId }
+          : {}),
+        projectId: activePullRequestSurface.projectId,
+        repository: activePullRequestSurface.repository,
+        number: activePullRequestSurface.number,
+        ...(activePullRequestSurface.host ? { host: activePullRequestSurface.host } : {}),
+        ...(activePullRequestSurface.url ? { url: activePullRequestSurface.url } : {}),
+      });
+    } else {
+      panels.open(returnThreadTarget.threadRef, "harness-prs");
+    }
+    void closeAppModal();
+  };
   const openPanelControls = (
     <div
       className={cn(
-        "absolute top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] z-50 mr-px flex h-[var(--workspace-topbar-height)] items-center gap-1 [-webkit-app-region:no-drag]",
+        "flex h-[var(--workspace-topbar-height)] shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]",
         mobileSidebarSheetMounted && "hidden",
       )}
       data-workspace-titlebar-controls
     >
+      <SharedTooltipTrigger
+        label={canOpenInThreadPanel ? gt`Open in panel` : gt`Open a thread first to dock in panel`}
+        render={
+          <Button
+            variant="outline"
+            size="xs"
+            disabled={!canOpenInThreadPanel}
+            onClick={openPullRequestInPanel}
+          />
+        }
+      >
+        <PanelRightIcon />
+        <T>Open in panel</T>
+      </SharedTooltipTrigger>
       {rightPanelState.isOpen ? (
         <RightPanelMaximizeControl
           maximized={rightPanelMaximized}
@@ -1352,7 +1372,7 @@ export function PullRequestsPage() {
           shortcutLabel={shortcutLabelForCommand(keybindings, "rightPanel.toggleMaximized")}
         />
       ) : null}
-      {panelToggleControls}
+      <AppRouteModalClose />
     </div>
   );
   const listError = listQuery.error
@@ -1581,20 +1601,7 @@ export function PullRequestsPage() {
         }
       />
     ),
-    titlebarControls:
-      // While the panel is closed the strip lives inside the header: a no-drag
-      // descendant beats the header's desktop drag-region, where a floating
-      // sibling loses (app-region hit-testing ignores z-index).
-      pullRequestsSupported ? (
-        rightPanelPresent ? (
-          <span
-            aria-hidden
-            className="pointer-events-none absolute inset-y-0 left-full w-7 [-webkit-app-region:no-drag]"
-          />
-        ) : (
-          openPanelControls
-        )
-      ) : null,
+    titlebarControls: pullRequestsSupported && !rightPanelPresent ? openPanelControls : null,
     rightPanelOpen: rightPanelState.isOpen,
     maximizedAway: rightPanelMaximized,
     listBody,
@@ -1686,21 +1693,26 @@ export function PullRequestsPage() {
   }, [keybindings]);
 
   return (
-    <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
-      <div className="relative flex min-h-0 flex-1">
-        {pullRequestsSupported && rightPanelPresent ? openPanelControls : null}
+    <AppRouteModal label={gt`Pull requests`}>
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <PullRequestsColumn {...columnProps} />
 
         {rightPanelPresent && renderedPullRequestSurface && panelEnvironmentId !== null ? (
           <RightPanelTabs
             ref={rightPanelTabsRef}
             mode="inline"
+            inModal
+            layoutControls={pullRequestsSupported ? openPanelControls : undefined}
             open={rightPanelState.isOpen}
             maximized={rightPanelMaximized}
             keybindings={keybindings}
             getShortcutContext={getShortcutContext}
             widthStorageKey="t3code:pull-request-panel-width"
-            defaultWidth={typeof window === "undefined" ? 640 : Math.floor(window.innerWidth / 2)}
+            defaultWidth={
+              typeof window === "undefined"
+                ? 640
+                : Math.min(680, Math.floor(Math.min(window.innerWidth - 80, 1280) * 0.56))
+            }
             surfaces={renderedRightPanelSurfaces}
             environmentId={panelEnvironmentId}
             activeSurfaceId={renderedPullRequestSurface.id}
@@ -1821,7 +1833,7 @@ export function PullRequestsPage() {
           </RightPanelTabs>
         ) : null}
       </div>
-    </SidebarInset>
+    </AppRouteModal>
   );
 }
 

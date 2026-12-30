@@ -8,7 +8,11 @@ export const METRIC_OPTIONS = [
   { value: "cost", label: msg("Cost"), command: "usage.cost" },
   { value: "tokens", label: msg("Tokens"), command: "usage.tokens" },
   { value: "limits", label: msg("Limits"), command: "usage.limits" },
-] as const satisfies readonly { value: UsageMetric; label: string; command: KeybindingCommand }[];
+] as const satisfies readonly {
+  value: UsageMetric;
+  label: string;
+  command: KeybindingCommand;
+}[];
 
 export const WINDOW_OPTIONS = [
   { days: 1, label: msg("Past 24h"), command: "usage.period.day" },

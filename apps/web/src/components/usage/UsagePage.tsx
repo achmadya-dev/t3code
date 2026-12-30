@@ -2,6 +2,7 @@ import { ChatGptUsageButton } from "../settings/ChatGptUsageButton";
 import { usesChatGptSharing } from "@t3tools/shared/usageLimits";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { useAtomValue } from "@effect/atom-react";
+import { useNavigate } from "@tanstack/react-router";
 import type { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import * as Atom from "effect/reactivity/Atom";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -10,7 +11,13 @@ import {
   type UsageProviderKind,
   type UsageSummaryInput,
 } from "@t3tools/contracts/usage";
-import { CircleAlertIcon, ChevronDownIcon, InfoIcon, SlidersHorizontalIcon } from "lucide-react";
+import {
+  CircleAlertIcon,
+  ChevronDownIcon,
+  InfoIcon,
+  PanelRightIcon,
+  SlidersHorizontalIcon,
+} from "lucide-react";
 import { T, useGT, useLocale, useMessages, Var, plural, part } from "gt-react";
 import { Fragment, useEffect, useEffectEvent, useRef, useState } from "react";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
@@ -40,6 +47,7 @@ import {
 import { useOrderWhileOpen } from "../../hooks/useOrderWhileOpen";
 import { usePrimarySettings } from "../../hooks/useSettings";
 import { resolveHour12 } from "../../timestampFormat";
+import { buildThreadRouteParams } from "../../threadRoutes";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentPresentations } from "../../state/presentation";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/server";
@@ -93,6 +101,10 @@ import type { UsageAccessPrompt } from "@t3tools/client-runtime/state/usage-acce
 import { UsageAccessQuestion } from "./UsageAccessDialog";
 import { UsageLimitsSection } from "./UsageLimits";
 import { UsagePriceOverrides } from "./UsagePriceOverrides";
+import { useHarnessStore } from "../../harness/harnessStore";
+import { useRightPanelStore } from "../../rightPanelStore";
+import { getAppModalReturnThreadTarget, useCloseAppModal } from "../sidebar/mainAppLocation";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { UsageProviderChart } from "./UsageProviderChart";
 import { SpeedPremium, UsageModelDialog } from "./UsageModelDialog";
 import { UsageShareBar } from "./UsageShareBar";
@@ -190,6 +202,18 @@ function UsageModelDialogHost({
 }
 
 export function UsagePage() {
+  return <UsageWorkspace mode="modal" />;
+}
+
+export function UsagePanelSurface() {
+  return <UsageWorkspace mode="panel" />;
+}
+
+function UsageWorkspace({ mode }: { readonly mode: "modal" | "panel" }) {
+  const isPanel = mode === "panel";
+  const navigate = useNavigate();
+  const closeAppModal = useCloseAppModal();
+  const coordinator = useHarnessStore((s) => s.coordinator);
   const [preferences, setPreferences] = useState(readUsagePagePreferences);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const hour12 = usePrimarySettings((settings) => resolveHour12(settings.timestampFormat));
@@ -310,6 +334,7 @@ export function UsagePage() {
 
     const command = resolveUsageShortcut(event, keybindings);
     if (command === "usage.open") {
+      if (isPanel) return;
       event.preventDefault();
       event.stopPropagation();
       modalActionsRef.current?.close();
@@ -538,65 +563,106 @@ export function UsagePage() {
     </div>
   );
 
-  return (
-    <AppRouteModal label={gt`Usage`} actionsRef={modalActionsRef}>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <header className="@container/usage-header flex min-h-12 shrink-0 items-center gap-1 border-b ps-5 pe-2">
-          {topbarContent}
-          <AppRouteModalClose />
-        </header>
+  const returnThreadTarget = getAppModalReturnThreadTarget();
+  const panelTargetRef =
+    returnThreadTarget?.kind === "server"
+      ? returnThreadTarget.threadRef
+      : coordinator
+        ? { environmentId: coordinator.environmentId, threadId: coordinator.threadId }
+        : null;
+  const openUsageInPanel = () => {
+    if (!panelTargetRef) return;
+    useRightPanelStore.getState().open(panelTargetRef, "harness-usage");
+    if (returnThreadTarget?.kind === "server") {
+      void closeAppModal();
+      return;
+    }
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(panelTargetRef),
+    });
+  };
 
-        <ScrollArea className="min-h-0 flex-1" observeContent>
-          <WorkspacePageContainer width="wide">
-            {accessPrompts.length > 0 ? (
-              <UsageAccessQuestion prompts={accessPrompts} />
-            ) : selectedEnvironments.length === 0 ? (
-              <p className="text-sm text-muted-foreground">
-                {environments.length === 0
-                  ? showingLimits
-                    ? gt`Connect an environment to see limits.`
-                    : gt`Connect an environment to see usage.`
-                  : showingLimits
-                    ? gt`Select an environment to see limits.`
-                    : gt`Select an environment to see usage.`}
-              </p>
-            ) : showingLimits ? (
-              <UsageLimitsSection
-                selectedEnvironmentIds={selectedEnvironmentIds}
-                hiddenProviders={hiddenProviders}
-                now={limitsNow}
-              />
-            ) : shown === null ? (
-              <UsageSkeleton />
-            ) : !canReadDiagnostics ? (
-              <div className="space-y-2 py-12 text-center text-sm text-muted-foreground">
-                {selectedEnvironments.map((environment) => (
-                  <p key={environment.environmentId}>
-                    {selectedEnvironments.length > 1
-                      ? gt`${{ environment: environment.label }}: ${{ error: environment.error }}`
-                      : environment.error}
-                  </p>
-                ))}
-              </div>
-            ) : (
-              <UsageOverview
-                merged={merged}
-                shownWindow={shownWindow}
-                hour12={hour12}
-                days={days}
-                hours={hours}
-                showingKept={showingKept}
-                metric={metric === "tokens" ? "tokens" : "cost"}
-                selectedEnvironments={selectedEnvironments}
-                hiddenProviders={hiddenProviders}
-                refreshingUsage={refreshingUsage}
-                showChatGptSharing={showChatGptSharing}
-                onSelectModel={selectUsageModel}
-              />
-            )}
-          </WorkspacePageContainer>
-        </ScrollArea>
-      </div>
+  const innerContent = (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <header className="@container/usage-header flex min-h-12 shrink-0 items-center gap-1.5 border-b ps-4 pe-2">
+        {topbarContent}
+        {!isPanel ? (
+          <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">
+            <SharedTooltipTrigger
+              label={panelTargetRef ? gt`Open in panel` : gt`Open a thread first to dock in panel`}
+              render={
+                <Button
+                  variant="outline"
+                  size="xs"
+                  disabled={!panelTargetRef}
+                  onClick={openUsageInPanel}
+                />
+              }
+            >
+              <PanelRightIcon />
+              <T>Open in panel</T>
+            </SharedTooltipTrigger>
+            <AppRouteModalClose />
+          </div>
+        ) : null}
+      </header>
+
+      <ScrollArea className="min-h-0 flex-1" observeContent>
+        <WorkspacePageContainer width="wide">
+          {accessPrompts.length > 0 ? (
+            <UsageAccessQuestion prompts={accessPrompts} />
+          ) : selectedEnvironments.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              {environments.length === 0
+                ? showingLimits
+                  ? gt`Connect an environment to see limits.`
+                  : gt`Connect an environment to see usage.`
+                : showingLimits
+                  ? gt`Select an environment to see limits.`
+                  : gt`Select an environment to see usage.`}
+            </p>
+          ) : showingLimits ? (
+            <UsageLimitsSection
+              selectedEnvironmentIds={selectedEnvironmentIds}
+              hiddenProviders={hiddenProviders}
+              now={limitsNow}
+            />
+          ) : shown === null ? (
+            <UsageSkeleton />
+          ) : !canReadDiagnostics ? (
+            <div className="space-y-2 py-12 text-center text-sm text-muted-foreground">
+              {selectedEnvironments.map((environment) => (
+                <p key={environment.environmentId}>
+                  {selectedEnvironments.length > 1
+                    ? gt`${{ environment: environment.label }}: ${{ error: environment.error }}`
+                    : environment.error}
+                </p>
+              ))}
+            </div>
+          ) : (
+            <UsageOverview
+              merged={merged}
+              shownWindow={shownWindow}
+              hour12={hour12}
+              days={days}
+              hours={hours}
+              showingKept={showingKept}
+              metric={metric === "tokens" ? "tokens" : "cost"}
+              selectedEnvironments={selectedEnvironments}
+              hiddenProviders={hiddenProviders}
+              refreshingUsage={refreshingUsage}
+              showChatGptSharing={showChatGptSharing}
+              onSelectModel={selectUsageModel}
+            />
+          )}
+        </WorkspacePageContainer>
+      </ScrollArea>
+    </div>
+  );
+
+  const dialogs = (
+    <>
       {showingLimits ? null : (
         <UsageModelDialogHost
           models={merged.models}
@@ -623,6 +689,22 @@ export function UsagePage() {
           }}
         />
       ) : null}
+    </>
+  );
+
+  if (isPanel) {
+    return (
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+        {innerContent}
+        {dialogs}
+      </div>
+    );
+  }
+
+  return (
+    <AppRouteModal label={gt`Usage`} actionsRef={modalActionsRef}>
+      {innerContent}
+      {dialogs}
     </AppRouteModal>
   );
 }

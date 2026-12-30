@@ -91,6 +91,7 @@ import { WorkflowRunsAbout } from "../workflows/WorkflowRunsAbout";
 import { ReactionBar } from "../pullRequest/PullRequestReactions";
 import { PullRequestsUnavailableState } from "../pullRequest/PullRequestsUnavailableState";
 import { IssueGlyph, issueTrackerPresentation, issueStatePresentation } from "./issuePresentation";
+import { SendToCoordinatorBar } from "../../harness/components/SendToCoordinatorBar";
 
 function IssueReactionBar({
   reactions,
@@ -1106,6 +1107,18 @@ export function IssueDetailPanel({
             )}
           </div>
         </PullRequestSection>
+        <div className="pb-16">
+          <SendToCoordinatorBar
+            target={{
+              kind: "issue",
+              key: reference.key,
+              title: detail.title,
+              repository: reference.scope,
+              projectTitle: detail.projectTitle,
+              ...(detail.url ? { url: detail.url } : {}),
+            }}
+          />
+        </div>
       </div>
 
       {detail.capabilities.comment ? (

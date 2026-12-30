@@ -2947,6 +2947,34 @@ export default function ChatView(props: ChatViewProps) {
     onDiffPanelOpen,
   });
   const pullRequestSurfaceAvailable = supportsPullRequests && pullRequestPanelTarget !== null;
+  const addGitGraphSurfaceStable = useStableCallback(() => {
+    if (!activeThreadRef) return;
+    useRightPanelStore.getState().open(activeThreadRef, "harness-git-graph");
+  });
+  const addIssuesSurfaceStable = useStableCallback(() => {
+    if (!activeThreadRef) return;
+    useRightPanelStore.getState().open(activeThreadRef, "harness-issues");
+  });
+  const addPrsSurfaceStable = useStableCallback(() => {
+    if (!activeThreadRef) return;
+    useRightPanelStore.getState().open(activeThreadRef, "harness-prs");
+  });
+  const addThreadDetailSurfaceStable = useStableCallback(() => {
+    if (!activeThreadRef) return;
+    useRightPanelStore.getState().open(activeThreadRef, "harness-worker");
+  });
+  const addInboxSurfaceStable = useStableCallback(() => {
+    if (!activeThreadRef) return;
+    useRightPanelStore.getState().open(activeThreadRef, "harness-inbox");
+  });
+  const addKanbanSurfaceStable = useStableCallback(() => {
+    if (!activeThreadRef) return;
+    useRightPanelStore.getState().open(activeThreadRef, "harness-kanban");
+  });
+  const addUsageSurfaceStable = useStableCallback(() => {
+    if (!activeThreadRef) return;
+    useRightPanelStore.getState().open(activeThreadRef, "harness-usage");
+  });
   const {
     acknowledgeActiveThreadWoke,
     activeBranchMismatchKey,
@@ -4157,6 +4185,7 @@ export default function ChatView(props: ChatViewProps) {
     <PanelLayoutControls
       {...panelToggleControlProps}
       showThreadPanelControl={!inlineRightPanelOwnsTitleBar}
+      showTerminalControl={!inlineRightPanelOwnsTitleBar || rightPanelMaximized}
     />
   );
   const threadPanelHeaderControl = <ThreadPanelHeaderControl {...panelToggleControlProps} />;
@@ -4994,6 +5023,13 @@ export default function ChatView(props: ChatViewProps) {
           onAddFiles={addFilesSurfaceStable}
           onAddPullRequest={addPullRequestSurfaceStable}
           onAddPullRequests={addPullRequestsSurfaceStable}
+          onAddGitGraph={addGitGraphSurfaceStable}
+          onAddIssues={addIssuesSurfaceStable}
+          onAddPrs={addPrsSurfaceStable}
+          onAddThreadDetail={addThreadDetailSurfaceStable}
+          onAddInbox={addInboxSurfaceStable}
+          onAddKanban={addKanbanSurfaceStable}
+          onAddUsage={addUsageSurfaceStable}
           onAddDevice={addDeviceSurfaceStable}
           onAddSubagents={isServerThread ? addSubagentsSurfaceStable : undefined}
           onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
@@ -5003,6 +5039,13 @@ export default function ChatView(props: ChatViewProps) {
           filesAvailable={activeProject !== null}
           pullRequestAvailable={pullRequestSurfaceAvailable}
           pullRequestsAvailable={linkedItemsSurfaceAvailable}
+          gitGraphAvailable={activeThreadRef !== null}
+          issuesAvailable={serverConfig?.environment.capabilities.issues === true}
+          prsAvailable={supportsPullRequests}
+          threadDetailAvailable={activeThreadRef !== null}
+          inboxAvailable={activeThreadRef !== null}
+          kanbanAvailable={activeThreadRef !== null}
+          usageAvailable={activeThreadRef !== null}
           deviceAvailable={activeThreadRef !== null}
           subagentsAvailable={subagentsSurfaceAvailable}
           subagentsStatus={subagentsTabStatus}

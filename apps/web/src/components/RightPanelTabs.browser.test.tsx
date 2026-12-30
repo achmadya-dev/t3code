@@ -192,6 +192,92 @@ describe("add surface launcher", () => {
     });
     await expect.element(menu).not.toBeInTheDocument();
   });
+
+  it("offers Git Graph, PRs, Issues, Thread detail, Inbox, Kanban, and Usage in the Add menu and invokes shortcuts", async () => {
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    const onAddGitGraph = vi.fn();
+    const onAddPrs = vi.fn();
+    const onAddIssues = vi.fn();
+    const onAddThreadDetail = vi.fn();
+    const onAddInbox = vi.fn();
+    const onAddKanban = vi.fn();
+    const onAddUsage = vi.fn();
+    await using _screen = await render(
+      <RightPanelTabs
+        {...(panel(DIFF_SURFACE).props as RightPanelTabsProps)}
+        open
+        surfaces={[]}
+        activeSurfaceId={null}
+        keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
+        onAddGitGraph={onAddGitGraph}
+        onAddPrs={onAddPrs}
+        onAddIssues={onAddIssues}
+        onAddThreadDetail={onAddThreadDetail}
+        onAddInbox={onAddInbox}
+        onAddKanban={onAddKanban}
+        onAddUsage={onAddUsage}
+        gitGraphAvailable
+        prsAvailable
+        issuesAvailable
+        threadDetailAvailable
+        inboxAvailable
+        kanbanAvailable
+        usageAvailable
+      >
+        {null}
+      </RightPanelTabs>,
+    );
+
+    expect(await pressModT()).toBe(true);
+    const menu = page.getByRole("menu");
+    await expect.element(menu).toBeVisible();
+    await expect.element(menu.getByRole("menuitem", { name: /Git Graph/ })).toBeVisible();
+    await expect.element(menu.getByRole("menuitem", { name: /PRs/ })).toBeVisible();
+    await expect.element(menu.getByRole("menuitem", { name: /Issues/ })).toBeVisible();
+    await expect.element(menu.getByRole("menuitem", { name: /Thread detail/ })).toBeVisible();
+    await expect.element(menu.getByRole("menuitem", { name: /Inbox/ })).toBeVisible();
+    await expect.element(menu.getByRole("menuitem", { name: /Kanban/ })).toBeVisible();
+    await expect.element(menu.getByRole("menuitem", { name: /Usage/ })).toBeVisible();
+
+    await userEvent.keyboard("g");
+    await vi.waitFor(() => {
+      expect(onAddGitGraph).toHaveBeenCalledTimes(1);
+    });
+    await expect.element(menu).not.toBeInTheDocument();
+
+    expect(await pressModT()).toBe(true);
+    await expect.element(menu).toBeVisible();
+    await userEvent.keyboard("k");
+    await vi.waitFor(() => {
+      expect(onAddKanban).toHaveBeenCalledTimes(1);
+    });
+    await expect.element(menu).not.toBeInTheDocument();
+
+    expect(await pressModT()).toBe(true);
+    await expect.element(menu).toBeVisible();
+    await menu.getByRole("menuitem", { name: /PRs/ }).click();
+    expect(onAddPrs).toHaveBeenCalledTimes(1);
+    await expect.element(menu).not.toBeInTheDocument();
+
+    expect(await pressModT()).toBe(true);
+    await menu.getByRole("menuitem", { name: /Issues/ }).click();
+    expect(onAddIssues).toHaveBeenCalledTimes(1);
+    await expect.element(menu).not.toBeInTheDocument();
+
+    expect(await pressModT()).toBe(true);
+    await menu.getByRole("menuitem", { name: /Thread detail/ }).click();
+    expect(onAddThreadDetail).toHaveBeenCalledTimes(1);
+    await expect.element(menu).not.toBeInTheDocument();
+
+    expect(await pressModT()).toBe(true);
+    await menu.getByRole("menuitem", { name: /Inbox/ }).click();
+    expect(onAddInbox).toHaveBeenCalledTimes(1);
+    await expect.element(menu).not.toBeInTheDocument();
+
+    expect(await pressModT()).toBe(true);
+    await menu.getByRole("menuitem", { name: /Usage/ }).click();
+    expect(onAddUsage).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("preview file tab context menu", () => {

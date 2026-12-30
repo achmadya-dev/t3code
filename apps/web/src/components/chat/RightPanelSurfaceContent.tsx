@@ -50,6 +50,19 @@ const DevicePanel = lazyPanel(async () => ({
 }));
 const FilePreviewPanel = lazyPanel(() => import("../files/FilePreviewPanel"));
 const PullRequestDetailPanel = lazy(() => trackRequiredChunkLoad(loadPullRequestDetailPanel));
+const HarnessWorkerPanel = lazyPanel(() => import("../../harness/components/HarnessWorkerPanel"));
+const HarnessGitGraphPanel = lazyPanel(
+  () => import("../../harness/components/HarnessGitGraphPanel"),
+);
+const HarnessInboxPanel = lazyPanel(() => import("../../harness/components/HarnessInboxPanel"));
+const HarnessKanbanPanel = lazyPanel(() => import("../../harness/components/HarnessKanbanPanel"));
+const HarnessIssuesPanel = lazyPanel(() => import("../../harness/components/HarnessIssuesPanel"));
+const HarnessPullRequestsPanel = lazyPanel(
+  () => import("../../harness/components/HarnessPullRequestsPanel"),
+);
+const UsagePanelSurface = lazyPanel(async () => ({
+  default: (await import("../usage/UsagePage")).UsagePanelSurface,
+}));
 
 type RightPanelTerminalProps = Omit<
   PersistentThreadTerminalPanelProps,
@@ -452,6 +465,48 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
               useRightPanelStore.getState().show(threadRef);
             }}
           />
+        </Suspense>
+      );
+    case "harness-worker":
+      return (
+        <Suspense fallback={null}>
+          <HarnessWorkerPanel threadRef={threadRef} visible={visible} />
+        </Suspense>
+      );
+    case "harness-git-graph":
+      return (
+        <Suspense fallback={null}>
+          <HarnessGitGraphPanel threadRef={threadRef} visible={visible} />
+        </Suspense>
+      );
+    case "harness-inbox":
+      return (
+        <Suspense fallback={null}>
+          <HarnessInboxPanel mode="panel" />
+        </Suspense>
+      );
+    case "harness-kanban":
+      return (
+        <Suspense fallback={null}>
+          <HarnessKanbanPanel mode="panel" />
+        </Suspense>
+      );
+    case "harness-usage":
+      return (
+        <Suspense fallback={null}>
+          <UsagePanelSurface />
+        </Suspense>
+      );
+    case "harness-issues":
+      return (
+        <Suspense fallback={null}>
+          <HarnessIssuesPanel threadRef={threadRef} visible={visible} />
+        </Suspense>
+      );
+    case "harness-prs":
+      return (
+        <Suspense fallback={null}>
+          <HarnessPullRequestsPanel threadRef={threadRef} visible={visible} />
         </Suspense>
       );
     case "files":

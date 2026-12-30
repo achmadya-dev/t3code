@@ -40,15 +40,20 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
+  BarChart3Icon,
   Bot,
   CircleDotIcon,
+  Columns3Icon,
   Smartphone,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  CpuIcon,
   FileDiff,
   Files,
   Globe2,
+  GitGraphIcon,
+  InboxIcon,
   MessagesSquare,
   Plus,
   TerminalSquare,
@@ -136,6 +141,7 @@ export interface RightPanelTabsHandle {
 export interface RightPanelTabsProps {
   ref?: Ref<RightPanelTabsHandle>;
   mode: PreviewPanelMode;
+  inModal?: boolean;
   maximized?: boolean;
   open?: boolean;
   restoreFocusOnUnmount?: (origin: HTMLElement | null) => HTMLElement | null;
@@ -178,6 +184,13 @@ export interface RightPanelTabsProps {
   onAddFiles: () => void;
   onAddPullRequest: () => void;
   onAddPullRequests: () => void;
+  onAddGitGraph?: (() => void) | undefined;
+  onAddIssues?: (() => void) | undefined;
+  onAddPrs?: (() => void) | undefined;
+  onAddThreadDetail?: (() => void) | undefined;
+  onAddInbox?: (() => void) | undefined;
+  onAddKanban?: (() => void) | undefined;
+  onAddUsage?: (() => void) | undefined;
   onAddDevice: () => void;
   /** Absent where subagents are not offered (e.g. non-thread pages). */
   onAddSubagents?: (() => void) | undefined;
@@ -189,6 +202,13 @@ export interface RightPanelTabsProps {
   filesAvailable: boolean;
   pullRequestAvailable: boolean;
   pullRequestsAvailable: boolean;
+  gitGraphAvailable?: boolean;
+  issuesAvailable?: boolean;
+  prsAvailable?: boolean;
+  threadDetailAvailable?: boolean;
+  inboxAvailable?: boolean;
+  kanbanAvailable?: boolean;
+  usageAvailable?: boolean;
   deviceAvailable: boolean;
   subagentsAvailable?: boolean;
   subagentsStatus?: "approval" | "user_input" | "running" | null | undefined;
@@ -220,6 +240,13 @@ const SURFACE_DISABLED_REASONS = {
   diff: msg("Diff is only available for server threads in Git repositories."),
   pullRequest: msg("This thread's branch has no pull request yet."),
   pullRequests: msg("This thread has no linked items."),
+  gitGraph: msg("Git Graph is only available from a thread."),
+  issues: msg("Issues are unavailable on this server version."),
+  prs: msg("Pull requests are unavailable on this server version."),
+  threadDetail: msg("Thread detail is only available from a thread."),
+  inbox: msg("Inbox is only available from a thread."),
+  kanban: msg("Kanban is only available from a thread."),
+  usage: msg("Usage is only available from a thread."),
   device: msg("Devices are only available from a thread."),
   subagents: msg("This thread has no subagents yet."),
   sideChat: msg("Side chats start after the first message."),
@@ -248,6 +275,13 @@ const SURFACE_UNAVAILABLE_HINTS = {
   diff: msg("Available for Git repositories."),
   pullRequest: msg("No pull request on this branch yet."),
   pullRequests: msg("No linked items available."),
+  gitGraph: msg("Available from a thread."),
+  issues: msg("Unavailable on this server version."),
+  prs: msg("Unavailable on this server version."),
+  threadDetail: msg("Available from a thread."),
+  inbox: msg("Available from a thread."),
+  kanban: msg("Available from a thread."),
+  usage: msg("Available from a thread."),
   device: msg("Available from a thread."),
   subagents: msg("No subagents in this thread yet."),
   sideChat: msg("Available after the first message."),
@@ -373,6 +407,13 @@ function RightPanelEmptyState(props: {
   onAddFiles: () => void;
   onAddPullRequest: () => void;
   onAddPullRequests: () => void;
+  onAddGitGraph?: (() => void) | undefined;
+  onAddIssues?: (() => void) | undefined;
+  onAddPrs?: (() => void) | undefined;
+  onAddThreadDetail?: (() => void) | undefined;
+  onAddInbox?: (() => void) | undefined;
+  onAddKanban?: (() => void) | undefined;
+  onAddUsage?: (() => void) | undefined;
   onAddDevice: () => void;
   /** Absent where subagents are not offered. */
   onAddSubagents?: (() => void) | undefined;
@@ -384,6 +425,13 @@ function RightPanelEmptyState(props: {
   filesAvailable: boolean;
   pullRequestAvailable: boolean;
   pullRequestsAvailable: boolean;
+  gitGraphAvailable: boolean;
+  issuesAvailable: boolean;
+  prsAvailable: boolean;
+  threadDetailAvailable: boolean;
+  inboxAvailable: boolean;
+  kanbanAvailable: boolean;
+  usageAvailable: boolean;
   deviceAvailable: boolean;
   subagentsAvailable: boolean;
   sideChatAvailable: boolean;
@@ -444,6 +492,90 @@ function RightPanelEmptyState(props: {
       onPreload: preloadThreadPullRequestsPanel,
       onClick: props.onAddPullRequests,
     },
+    ...(props.onAddGitGraph
+      ? [
+          {
+            label: msg("Git Graph"),
+            icon: GitGraphIcon,
+            shortcut: "G",
+            available: props.gitGraphAvailable,
+            disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.gitGraph),
+            onClick: props.onAddGitGraph,
+          },
+        ]
+      : []),
+    ...(props.onAddPrs
+      ? [
+          {
+            label: msg("PRs"),
+            icon: PullRequestGlyph.pullRequest,
+            shortcut: "R",
+            available: props.prsAvailable,
+            disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.prs),
+            onClick: props.onAddPrs,
+          },
+        ]
+      : []),
+    ...(props.onAddIssues
+      ? [
+          {
+            label: msg("Issues"),
+            icon: CircleDotIcon,
+            shortcut: "I",
+            available: props.issuesAvailable,
+            disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.issues),
+            onClick: props.onAddIssues,
+          },
+        ]
+      : []),
+    ...(props.onAddThreadDetail
+      ? [
+          {
+            label: msg("Thread detail"),
+            icon: CpuIcon,
+            shortcut: "E",
+            available: props.threadDetailAvailable,
+            disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.threadDetail),
+            onClick: props.onAddThreadDetail,
+          },
+        ]
+      : []),
+    ...(props.onAddInbox
+      ? [
+          {
+            label: msg("Inbox"),
+            icon: InboxIcon,
+            shortcut: "N",
+            available: props.inboxAvailable,
+            disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.inbox),
+            onClick: props.onAddInbox,
+          },
+        ]
+      : []),
+    ...(props.onAddKanban
+      ? [
+          {
+            label: msg("Kanban"),
+            icon: Columns3Icon,
+            shortcut: "K",
+            available: props.kanbanAvailable,
+            disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.kanban),
+            onClick: props.onAddKanban,
+          },
+        ]
+      : []),
+    ...(props.onAddUsage
+      ? [
+          {
+            label: msg("Usage"),
+            icon: BarChart3Icon,
+            shortcut: "U",
+            available: props.usageAvailable,
+            disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.usage),
+            onClick: props.onAddUsage,
+          },
+        ]
+      : []),
     {
       label: msg("Device"),
       description: msg("Watch an iOS Simulator or Android Emulator."),
@@ -680,6 +812,20 @@ function surfaceTitle(
       return resolve(msg("Linked items"));
     case "subagents":
       return resolve(msg("Subagents"));
+    case "harness-worker":
+      return resolve(msg("Worker"));
+    case "harness-git-graph":
+      return resolve(msg("Git Graph"));
+    case "harness-inbox":
+      return resolve(msg("Inbox"));
+    case "harness-kanban":
+      return resolve(msg("Kanban"));
+    case "harness-usage":
+      return resolve(msg("Usage"));
+    case "harness-issues":
+      return resolve(msg("Issues"));
+    case "harness-prs":
+      return resolve(msg("PRs"));
     case "issue":
       // A git host numbers its issues; a tracker with keys of its own, such as Linear, names them.
       return /^\d+$/.test(surface.key) ? `#${surface.key}` : surface.key;
@@ -805,6 +951,20 @@ function SurfaceIcon({
       return <MessagesSquare className="size-3 shrink-0" />;
     case "workflow-run":
       return <WorkflowIcon className="size-3 shrink-0" />;
+    case "harness-worker":
+      return <CpuIcon className="size-3 shrink-0" />;
+    case "harness-git-graph":
+      return <GitGraphIcon className="size-3 shrink-0" />;
+    case "harness-inbox":
+      return <InboxIcon className="size-3 shrink-0" />;
+    case "harness-kanban":
+      return <Columns3Icon className="size-3 shrink-0" />;
+    case "harness-usage":
+      return <BarChart3Icon className="size-3 shrink-0" />;
+    case "harness-issues":
+      return <CircleDotIcon className="size-3 shrink-0" />;
+    case "harness-prs":
+      return <PullRequestGlyph.pullRequest className="size-3 shrink-0" />;
     case "device":
       return surface.target?.platform === "ios" ? (
         <AppleIcon className="size-3 shrink-0" />
@@ -1294,7 +1454,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
   const gt = useGT();
   const messages = useMessages();
   const focusedSurface = props.surfaces.find((surface) => surface.id === props.activeSurfaceId);
-  const ownsDesktopTitleBar = isElectron && props.mode === "inline";
+  const ownsDesktopTitleBar = isElectron && props.mode === "inline" && !props.inModal;
   const browserProfiles = useBrowserDefaults().profiles;
   const { resolvedTheme } = useTheme();
   const tabListRef = useRef<HTMLDivElement>(null);
@@ -1418,6 +1578,90 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
       onPreload: preloadThreadPullRequestsPanel,
       onClick: props.onAddPullRequests,
     },
+    ...(props.onAddGitGraph
+      ? [
+          {
+            label: msg("Git Graph"),
+            icon: GitGraphIcon,
+            shortcut: "G",
+            available: props.gitGraphAvailable === true,
+            disabledReason: messages(SURFACE_DISABLED_REASONS.gitGraph),
+            onClick: props.onAddGitGraph,
+          },
+        ]
+      : []),
+    ...(props.onAddPrs
+      ? [
+          {
+            label: msg("PRs"),
+            icon: PullRequestGlyph.pullRequest,
+            shortcut: "R",
+            available: props.prsAvailable === true,
+            disabledReason: messages(SURFACE_DISABLED_REASONS.prs),
+            onClick: props.onAddPrs,
+          },
+        ]
+      : []),
+    ...(props.onAddIssues
+      ? [
+          {
+            label: msg("Issues"),
+            icon: CircleDotIcon,
+            shortcut: "I",
+            available: props.issuesAvailable === true,
+            disabledReason: messages(SURFACE_DISABLED_REASONS.issues),
+            onClick: props.onAddIssues,
+          },
+        ]
+      : []),
+    ...(props.onAddThreadDetail
+      ? [
+          {
+            label: msg("Thread detail"),
+            icon: CpuIcon,
+            shortcut: "E",
+            available: props.threadDetailAvailable === true,
+            disabledReason: messages(SURFACE_DISABLED_REASONS.threadDetail),
+            onClick: props.onAddThreadDetail,
+          },
+        ]
+      : []),
+    ...(props.onAddInbox
+      ? [
+          {
+            label: msg("Inbox"),
+            icon: InboxIcon,
+            shortcut: "N",
+            available: props.inboxAvailable === true,
+            disabledReason: messages(SURFACE_DISABLED_REASONS.inbox),
+            onClick: props.onAddInbox,
+          },
+        ]
+      : []),
+    ...(props.onAddKanban
+      ? [
+          {
+            label: msg("Kanban"),
+            icon: Columns3Icon,
+            shortcut: "K",
+            available: props.kanbanAvailable === true,
+            disabledReason: messages(SURFACE_DISABLED_REASONS.kanban),
+            onClick: props.onAddKanban,
+          },
+        ]
+      : []),
+    ...(props.onAddUsage
+      ? [
+          {
+            label: msg("Usage"),
+            icon: BarChart3Icon,
+            shortcut: "U",
+            available: props.usageAvailable === true,
+            disabledReason: messages(SURFACE_DISABLED_REASONS.usage),
+            onClick: props.onAddUsage,
+          },
+        ]
+      : []),
     {
       label: msg("Device"),
       icon: Smartphone,
@@ -1752,7 +1996,10 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
           props.mode === "inline" && !props.layoutControls ? "pr-28" : "pr-3",
           ownsDesktopTitleBar && "drag-region",
           ownsDesktopTitleBar && "wco:pr-(--workspace-native-controls-inset)",
-          props.mode === "inline" && props.maximized && COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+          props.mode === "inline" &&
+            !props.inModal &&
+            props.maximized &&
+            COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
         )}
         data-right-panel-tabbar
       >
@@ -1995,6 +2242,13 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             onAddFiles={props.onAddFiles}
             onAddPullRequest={props.onAddPullRequest}
             onAddPullRequests={props.onAddPullRequests}
+            onAddGitGraph={props.onAddGitGraph}
+            onAddIssues={props.onAddIssues}
+            onAddPrs={props.onAddPrs}
+            onAddThreadDetail={props.onAddThreadDetail}
+            onAddInbox={props.onAddInbox}
+            onAddKanban={props.onAddKanban}
+            onAddUsage={props.onAddUsage}
             onAddDevice={props.onAddDevice}
             onAddSubagents={props.onAddSubagents}
             onAddSideChat={props.onAddSideChat}
@@ -2004,6 +2258,13 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             filesAvailable={props.filesAvailable}
             pullRequestAvailable={props.pullRequestAvailable}
             pullRequestsAvailable={props.pullRequestsAvailable}
+            gitGraphAvailable={props.gitGraphAvailable === true}
+            issuesAvailable={props.issuesAvailable === true}
+            prsAvailable={props.prsAvailable === true}
+            threadDetailAvailable={props.threadDetailAvailable === true}
+            inboxAvailable={props.inboxAvailable === true}
+            kanbanAvailable={props.kanbanAvailable === true}
+            usageAvailable={props.usageAvailable === true}
             deviceAvailable={props.deviceAvailable}
             subagentsAvailable={props.subagentsAvailable === true}
             sideChatAvailable={props.sideChatAvailable === true}

@@ -1155,4 +1155,52 @@ describe("rightPanelStore", () => {
       "file:src/next.ts",
     ]);
   });
+
+  it("opens, switches, persists harness surfaces, and drops stale harness-board surfaces", async () => {
+    const store = useRightPanelStore.getState();
+    store.open(refA, "harness-worker");
+    store.open(refA, "harness-git-graph");
+    store.open(refA, "harness-inbox");
+    store.open(refA, "harness-kanban");
+    store.open(refA, "harness-usage");
+    store.open(refA, "harness-issues");
+    store.open(refA, "harness-prs");
+
+    const expectedIds = [
+      "harness-worker",
+      "harness-git-graph",
+      "harness-inbox",
+      "harness-kanban",
+      "harness-usage",
+      "harness-issues",
+      "harness-prs",
+    ];
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA).surfaces.map(
+        (surface) => surface.id,
+      ),
+    ).toEqual(expectedIds);
+    expect(selectActiveRightPanel(useRightPanelStore.getState().byThreadKey, refA)).toBe(
+      "harness-prs",
+    );
+
+    const persisted = JSON.parse(
+      JSON.stringify({ byThreadKey: useRightPanelStore.getState().byThreadKey }),
+    );
+    const firstKey = Object.keys(persisted.byThreadKey)[0]!;
+    persisted.byThreadKey[firstKey].surfaces.unshift({
+      id: "harness-board",
+      kind: "harness-board",
+    });
+    const migrated = migratePersistedRightPanelState(persisted);
+    expect(selectActiveRightPanel(migrated.byThreadKey, refA)).toBe("harness-prs");
+    expect(
+      selectThreadRightPanelState(migrated.byThreadKey, refA).surfaces.map((s) => s.id),
+    ).toEqual(expectedIds);
+
+    await reloadRightPanelStore();
+    expect(selectActiveRightPanel(useRightPanelStore.getState().byThreadKey, refA)).toBe(
+      "harness-prs",
+    );
+  });
 });

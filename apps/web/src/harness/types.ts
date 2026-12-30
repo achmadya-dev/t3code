@@ -1,0 +1,208 @@
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { PullRequestListEntry } from "@t3tools/contracts/pullRequest";
+import type { DraftId } from "../composerDraftStore";
+
+export type HarnessOverlayKind = "worker" | "git-graph" | null;
+
+export type CoordinatorSettingsTab = "identity" | "workers" | "guardrails";
+export type CoordinatorResponseLanguage = "id" | "en" | "auto";
+export type CoordinatorWorkspaceStrategy = "worktree" | "project-root" | "ask";
+export type CoordinatorDelegationMode = "autonomous-local" | "plan-first" | "research-only";
+
+export interface HarnessCoordinatorGuardrails {
+  readonly requireApprovalGitPushPr: boolean;
+  readonly requireApprovalIssues: boolean;
+  readonly requireApprovalDeploy: boolean;
+  readonly requireApprovalDestructive: boolean;
+}
+
+export interface HarnessCoordinatorSettings {
+  readonly responseLanguage: CoordinatorResponseLanguage;
+  readonly defaultWorkspaceStrategy: CoordinatorWorkspaceStrategy;
+  readonly delegationMode: CoordinatorDelegationMode;
+  readonly autoEnrichInbox: boolean;
+  readonly autoGroupWorkers: boolean;
+  readonly showSettledInKanban: boolean;
+  readonly staleWorkerHours: number;
+  readonly requireWorkerStatusTags: boolean;
+  readonly guardrails: HarnessCoordinatorGuardrails;
+  readonly customInstructions: string;
+}
+
+export type HarnessInboxCategory = "decision" | "todo" | "review" | "info";
+export type HarnessInboxUrgency = "urgent" | "today" | "normal";
+export type HarnessInboxStatus = "enriching" | "open" | "done";
+
+export type HarnessWorkerKind = "kode" | "konten" | "review" | "tugas";
+export type HarnessWorkerPhase = "bikin" | "review" | "rilis" | "riset";
+export type HarnessKanbanColumn = "antre" | "dikerjain" | "perlu-dijawab" | "selesai";
+
+export interface HarnessCoordinatorConfig {
+  readonly threadKey: string;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly alias: string;
+}
+
+export interface HarnessCoordinatorDraft extends HarnessCoordinatorConfig {
+  readonly draftId: DraftId;
+}
+
+export interface HarnessInboxLink {
+  readonly label: string;
+  readonly url: string;
+}
+
+export interface HarnessInboxOption {
+  readonly key: string;
+  readonly label: string;
+  readonly description?: string;
+  readonly requireReason?: boolean;
+}
+
+export interface HarnessInboxHistoryEntry {
+  readonly at: string;
+  readonly text: string;
+}
+
+export interface HarnessInboxItem {
+  readonly id: string;
+  readonly title: string;
+  readonly ask: string;
+  readonly category: HarnessInboxCategory;
+  readonly urgency: HarnessInboxUrgency;
+  readonly status: HarnessInboxStatus;
+  readonly source: string;
+  readonly context: string;
+  readonly links: readonly HarnessInboxLink[];
+  readonly options: readonly HarnessInboxOption[];
+  readonly relatedThreadKey: string | null;
+  readonly history: readonly HarnessInboxHistoryEntry[];
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly lastSentAt: string | null;
+  readonly chosenOptionKey?: string | null | undefined;
+  readonly chosenOptionLabel?: string | null | undefined;
+  readonly chosenAt?: string | null | undefined;
+  readonly projectName?: string;
+}
+
+export interface HarnessWorkerMeta {
+  readonly kind?: HarnessWorkerKind;
+  readonly phase?: HarnessWorkerPhase;
+  readonly note?: string;
+  readonly dropped?: boolean;
+}
+
+export interface HarnessWorkerCard {
+  readonly threadKey: string;
+  readonly ref: ScopedThreadRef;
+  readonly title: string;
+  readonly projectId: string | null;
+  readonly projectName: string;
+  readonly branch: string | null;
+  readonly worktreePath: string | null;
+  readonly providerName: string;
+  readonly modelName: string | null;
+  readonly runtimeStatus: string;
+  readonly column: HarnessKanbanColumn;
+  readonly isCoordinator: boolean;
+  readonly isSettled: boolean;
+  readonly isFailed: boolean;
+  readonly hasPendingApprovals: boolean;
+  readonly hasPendingUserInput: boolean;
+  readonly hasActionableProposedPlan: boolean;
+  readonly pendingApprovalCount: number;
+  readonly pendingQuestionCount: number;
+  readonly runningSubagentCount: number;
+  readonly itemCount: number;
+  readonly linkedPullRequestLabel: string | null;
+  readonly linkedPullRequestUrl: string | null;
+  readonly linkedIssueCount: number;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly ageHours: number;
+  readonly kind: HarnessWorkerKind;
+  readonly phase: HarnessWorkerPhase;
+  readonly statusLabel: string;
+  readonly decisionPrompt: string | null;
+  readonly nextStepLine: string;
+}
+
+export type UnifiedInboxSource = "approval" | "question" | "workflow" | "custom";
+
+export interface UnifiedInboxEntry {
+  readonly key: string;
+  readonly source: UnifiedInboxSource;
+  readonly id: string;
+  readonly title: string;
+  readonly ask: string;
+  readonly category: HarnessInboxCategory;
+  readonly urgency: HarnessInboxUrgency;
+  readonly status: HarnessInboxStatus;
+  readonly originLabel: string;
+  readonly context: string;
+  readonly links: readonly HarnessInboxLink[];
+  readonly options: readonly HarnessInboxOption[];
+  readonly history: readonly HarnessInboxHistoryEntry[];
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly lastSentAt: string | null;
+  readonly chosenOptionKey?: string | null | undefined;
+  readonly chosenOptionLabel?: string | null | undefined;
+  readonly chosenAt?: string | null | undefined;
+  readonly threadRef?: ScopedThreadRef;
+  readonly threadTitle?: string;
+  readonly workflowRun?: {
+    readonly environmentId: EnvironmentId;
+    readonly runId: string;
+    readonly waitName: string;
+  };
+}
+
+export interface HarnessSummaryDailyPoint {
+  readonly day: string;
+  readonly label: string;
+  readonly opened: number;
+  readonly completed: number;
+  readonly approvals: number;
+  readonly healthy: number;
+  readonly failed: number;
+  readonly byKind: {
+    readonly kode: number;
+    readonly konten: number;
+    readonly review: number;
+    readonly tugas: number;
+  };
+}
+
+export interface HarnessSummaryRankItem {
+  readonly id: string;
+  readonly title: string;
+  readonly subtitle: string;
+  readonly metricLabel: string;
+  readonly value: number;
+  readonly threadRef?: ScopedThreadRef;
+  readonly prEntry?: PullRequestListEntry;
+  readonly projectName?: string;
+}
+
+export interface HarnessSummaryData {
+  readonly days: 7 | 14 | 30;
+  readonly daily: readonly HarnessSummaryDailyPoint[];
+  readonly totals: {
+    readonly opened: number;
+    readonly completed: number;
+    readonly approvals: number;
+    readonly healthy: number;
+    readonly failed: number;
+    readonly urgencyNormal: number;
+    readonly urgencyToday: number;
+    readonly urgencyUrgent: number;
+  };
+  readonly topActiveThreads: readonly HarnessSummaryRankItem[];
+  readonly oldestOpen: readonly HarnessSummaryRankItem[];
+  readonly oldestReviewPrs: readonly HarnessSummaryRankItem[];
+  readonly busiestProjects: readonly HarnessSummaryRankItem[];
+}

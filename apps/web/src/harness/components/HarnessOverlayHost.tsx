@@ -1,0 +1,136 @@
+/* oxlint-disable t3code/no-untranslated-copy -- custom agent harness UI */
+import { useNavigate } from "@tanstack/react-router";
+import { ArrowUpRightIcon, PanelRightIcon } from "lucide-react";
+import { useEffect } from "react";
+
+import { Button } from "../../components/ui/button";
+import { useShownThreadRouteTarget } from "../../hooks/useShownThreadRouteTarget";
+import { useRightPanelStore } from "../../rightPanelStore";
+import { useQuietThreadShell } from "../../state/entities";
+import { buildThreadRouteParams } from "../../threadRoutes";
+import { useCoordinatorInboxSync } from "../coordinatorBridge";
+import { useHarnessWorkers } from "../harnessData";
+import { useHarnessStore } from "../harnessStore";
+import { HarnessCoordinatorPicker } from "./HarnessCoordinatorPicker";
+import { HarnessDialog } from "./HarnessDialog";
+import { HarnessGitGraphModal } from "./HarnessGitGraphModal";
+import { HarnessWorkerPanel } from "./HarnessWorkerPanel";
+
+export function HarnessOverlayHost() {
+  useCoordinatorInboxSync();
+
+  const navigate = useNavigate();
+  const { shownTarget } = useShownThreadRouteTarget();
+  const activeOverlay = useHarnessStore((s) => s.activeOverlay);
+  const overlayThreadRef = useHarnessStore((s) => s.overlayThreadRef);
+  const selectedWorkerSessionKey = useHarnessStore((s) => s.selectedWorkerSessionKey);
+  const picker = useHarnessStore((s) => s.coordinatorPicker);
+  const draft = useHarnessStore((s) => s.coordinatorDraft);
+  const coordinator = useHarnessStore((s) => s.coordinator);
+  const shell = useQuietThreadShell(draft);
+  const setCoordinator = useHarnessStore((s) => s.setCoordinator);
+  const openWorkerSession = useHarnessStore((s) => s.openWorkerSession);
+  const closeWorkerSession = useHarnessStore((s) => s.closeWorkerSession);
+  const closeOverlay = useHarnessStore((s) => s.closeOverlay);
+  const { allCards } = useHarnessWorkers();
+
+  const activeRef =
+    overlayThreadRef ??
+    (shownTarget?.kind === "server" ? shownTarget.threadRef : null) ??
+    (coordinator
+      ? { environmentId: coordinator.environmentId, threadId: coordinator.threadId }
+      : null);
+
+  const selectedWorkerCard = selectedWorkerSessionKey
+    ? allCards.find((item) => item.threadKey === selectedWorkerSessionKey)
+    : undefined;
+  const showDetailModal = selectedWorkerSessionKey !== null || activeOverlay === "worker";
+  const detailRef =
+    selectedWorkerSessionKey !== null ? (selectedWorkerCard?.ref ?? null) : activeRef;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- bind only the draft the user chose after the server creates its thread
+  useEffect(() => {
+    if (!draft || !shell || shell.archivedAt || shell.deletedAt) return;
+    setCoordinator({
+      environmentId: draft.environmentId,
+      threadId: draft.threadId,
+      threadKey: draft.threadKey,
+      alias: draft.alias,
+    });
+  }, [draft, shell, setCoordinator]);
+
+  const closeDetailModal = () => {
+    if (selectedWorkerSessionKey !== null) closeWorkerSession();
+    else closeOverlay();
+  };
+
+  const dockDetail = () => {
+    if (!detailRef) return;
+    const openedFromKanban = selectedWorkerSessionKey !== null;
+    closeOverlay();
+    if (openedFromKanban) {
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: buildThreadRouteParams(detailRef),
+      });
+    }
+    useRightPanelStore.getState().open(detailRef, "harness-worker");
+  };
+
+  const openDetailThread = () => {
+    if (!detailRef) return;
+    closeOverlay();
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(detailRef),
+    });
+  };
+
+  return (
+    <>
+      {activeOverlay === "git-graph" ? <HarnessGitGraphModal threadRef={activeRef} /> : null}
+      {showDetailModal ? (
+        <HarnessDialog
+          title="Thread detail"
+          icon={<PanelRightIcon />}
+          size="session"
+          onClose={closeDetailModal}
+          actions={
+            detailRef ? (
+              <div className="flex items-center gap-1.5">
+                <Button variant="outline" size="xs" onClick={dockDetail}>
+                  <PanelRightIcon /> Open in panel
+                </Button>
+                {selectedWorkerSessionKey !== null ? (
+                  <Button variant="outline" size="xs" onClick={openDetailThread}>
+                    Open thread <ArrowUpRightIcon />
+                  </Button>
+                ) : null}
+              </div>
+            ) : null
+          }
+        >
+          {detailRef ? (
+            <HarnessWorkerPanel
+              threadRef={detailRef}
+              visible
+              mode="modal"
+              showSwitcher={selectedWorkerSessionKey !== null}
+              onSwitchThreadKey={(nextKey) => openWorkerSession(nextKey)}
+            />
+          ) : (
+            <div className="harness-empty">
+              <p>This thread is no longer available.</p>
+            </div>
+          )}
+        </HarnessDialog>
+      ) : null}
+      {picker ? (
+        <HarnessCoordinatorPicker
+          preferredKey={picker.preferredKey}
+          initialTab={picker.initialTab}
+        />
+      ) : null}
+    </>
+  );
+}

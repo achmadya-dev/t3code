@@ -569,6 +569,7 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
   onOpenFile,
   onRefresh,
   onRefreshChecks = onRefresh,
+  footer,
 }: {
   /** A clicked link to scroll to, until onRevealSettled reports it shown. */
   revealUrl?: string | undefined;
@@ -593,6 +594,7 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
   onOpenFile?: OpenFile;
   onRefresh: () => void;
   onRefreshChecks?: () => void;
+  readonly footer?: ReactNode | undefined;
 }) {
   const gt = useGT();
   const resolve = useMessages();
@@ -1388,6 +1390,7 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
           </>
         )}
       </PullRequestSection>
+      {footer}
     </div>
   );
 });

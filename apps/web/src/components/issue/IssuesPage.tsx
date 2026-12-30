@@ -31,6 +31,7 @@ import {
   CircleCheckIcon,
   ClockIcon,
   LayersIcon,
+  PanelRightIcon,
   PenLineIcon,
   Plug2Icon,
   UserCheckIcon,
@@ -82,7 +83,12 @@ import { RightPanelTabs, type RightPanelTabsHandle } from "~/components/RightPan
 import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem } from "~/components/WorkspaceBreadcrumb";
 import { WorkspacePageContainer } from "~/components/WorkspacePageContainer";
 import { WorkspacePageHeader } from "~/components/WorkspacePageHeader";
-import { PanelLayoutControls } from "~/components/chat/PanelLayoutControls";
+import { AppRouteModal, AppRouteModalClose } from "~/components/AppRouteModal";
+import {
+  getAppModalReturnThreadTarget,
+  useCloseAppModal,
+} from "~/components/sidebar/mainAppLocation";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { Button } from "~/components/ui/button";
 import { Separator } from "~/components/ui/separator";
 import {
@@ -94,13 +100,12 @@ import {
   EmptyTitle,
 } from "~/components/ui/empty";
 import { Menu, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "~/components/ui/menu";
-import { SidebarInset } from "~/components/ui/sidebar";
 import { isCommandPaletteOpen } from "~/commandPaletteBus";
 import { isElectron } from "~/env";
 import { useActiveCopyReferenceReader } from "~/hooks/useActiveCopyReferenceTarget";
 import { useLiveRefresh } from "~/hooks/useLiveRefresh";
 import { copyActiveReference } from "~/lib/copyThreadReference";
-import { resolveShortcutCommand, shortcutLabelForCommand } from "~/keybindings";
+import { resolveShortcutCommand } from "~/keybindings";
 import { isRightPanelShortcutBlockedByContextMenu } from "~/shortcuts/rightPanelShortcuts";
 import { isTerminalFocused } from "~/lib/terminalFocus";
 import { workspaceAreaProps } from "~/lib/workspaceFocus";
@@ -218,6 +223,8 @@ function hostOptionsFor(
 export function IssuesPage() {
   const gt = useGT();
   const resolve = useMessages();
+  const closeAppModal = useCloseAppModal();
+  const returnThreadTarget = getAppModalReturnThreadTarget();
   const navigate = useNavigate({ from: "/issues" });
   const search = useSearch({ from: "/_chat/issues" });
   const { environments } = useEnvironments();
@@ -774,16 +781,65 @@ export function IssuesPage() {
     </div>
   );
 
-  return (
-    <SidebarInset
-      {...workspaceAreaProps("issues", 1)}
-      className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
+  const canOpenIssueInPanel = returnThreadTarget?.kind === "server";
+  const openIssueInPanel = () => {
+    if (returnThreadTarget?.kind !== "server") return;
+    const panels = useRightPanelStore.getState();
+    if (panelSurface?.kind === "issue") {
+      panels.openIssue(returnThreadTarget.threadRef, {
+        ...(panelSurface.environmentId ? { environmentId: panelSurface.environmentId } : {}),
+        projectId: panelSurface.projectId,
+        tracker: panelSurface.tracker,
+        scope: panelSurface.scope,
+        key: panelSurface.key,
+        ...(panelSurface.host ? { host: panelSurface.host } : {}),
+        ...(panelSurface.url ? { url: panelSurface.url } : {}),
+      });
+    } else {
+      panels.open(returnThreadTarget.threadRef, "harness-issues");
+    }
+    void closeAppModal();
+  };
+
+  const issueRightPanelOpen =
+    presence.present && renderedSurface && panelEnvironmentId !== null && rightPanelRef !== null;
+  const issueModalControls = (
+    <div
+      className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]"
+      data-workspace-titlebar-controls
     >
-      <div className="relative flex min-h-0 flex-1">
+      <SharedTooltipTrigger
+        label={
+          returnThreadTarget?.kind !== "server"
+            ? gt`Open a thread first to dock in panel`
+            : gt`Open in panel`
+        }
+        render={
+          <Button
+            variant="outline"
+            size="xs"
+            disabled={!canOpenIssueInPanel}
+            onClick={openIssueInPanel}
+          />
+        }
+      >
+        <PanelRightIcon />
+        <T>Open in panel</T>
+      </SharedTooltipTrigger>
+      <AppRouteModalClose />
+    </div>
+  );
+
+  return (
+    <AppRouteModal label={gt`Issues`}>
+      <div
+        {...workspaceAreaProps("issues", 1)}
+        className="relative flex min-h-0 flex-1 overflow-hidden"
+      >
         <div className="@container/issue-list flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background">
           <WorkspacePageHeader
-            electron={isElectron}
-            reserveNativeControls={!rightPanelState.isOpen}
+            electron={false}
+            reserveNativeControls={false}
             className="relative bg-background"
           >
             <WorkspaceBreadcrumb ariaLabel={gt`Issues breadcrumb`}>
@@ -794,28 +850,7 @@ export function IssuesPage() {
               </WorkspaceBreadcrumbItem>
             </WorkspaceBreadcrumb>
             <div className="min-w-0 flex-1" />
-            <div
-              className="flex items-center gap-1 [-webkit-app-region:no-drag]"
-              data-workspace-titlebar-controls
-            >
-              <PanelLayoutControls
-                showTerminalControl={false}
-                showThreadPanelControl={false}
-                terminalAvailable={false}
-                terminalOpen={false}
-                terminalShortcutLabel={null}
-                threadPanelOpen={false}
-                threadPanelPresentation="inline"
-                threadPanelShortcutLabel={null}
-                onToggleThreadPanel={() => undefined}
-                rightPanelAvailable={panelSurface !== null}
-                rightPanelOpen={rightPanelState.isOpen}
-                rightPanelShortcutLabel={shortcutLabelForCommand(keybindings, "rightPanel.toggle")}
-                rightPanelUnavailableLabel={gt`Select an issue first`}
-                onToggleTerminal={() => undefined}
-                onToggleRightPanel={toggleRightPanel}
-              />
-            </div>
+            {issueRightPanelOpen ? null : issueModalControls}
           </WorkspacePageHeader>
 
           <div className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto">
@@ -908,6 +943,8 @@ export function IssuesPage() {
           <RightPanelTabs
             ref={rightPanelTabsRef}
             mode="inline"
+            inModal
+            layoutControls={issueModalControls}
             open={rightPanelState.isOpen}
             keybindings={keybindings}
             getShortcutContext={getShortcutContext}
@@ -1014,7 +1051,7 @@ export function IssuesPage() {
           </RightPanelTabs>
         ) : null}
       </div>
-    </SidebarInset>
+    </AppRouteModal>
   );
 }
 

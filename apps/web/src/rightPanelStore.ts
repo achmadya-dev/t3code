@@ -34,6 +34,13 @@ const RIGHT_PANEL_KINDS = [
   "thread",
   "linked-thread",
   "workflow-run",
+  "harness-worker",
+  "harness-git-graph",
+  "harness-inbox",
+  "harness-kanban",
+  "harness-usage",
+  "harness-issues",
+  "harness-prs",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
 
@@ -94,6 +101,13 @@ export type RightPanelSurface =
     }
   | { id: "pull-requests"; kind: "pull-requests" }
   | { id: "subagents"; kind: "subagents" }
+  | { id: "harness-worker"; kind: "harness-worker" }
+  | { id: "harness-git-graph"; kind: "harness-git-graph" }
+  | { id: "harness-inbox"; kind: "harness-inbox" }
+  | { id: "harness-kanban"; kind: "harness-kanban" }
+  | { id: "harness-usage"; kind: "harness-usage" }
+  | { id: "harness-issues"; kind: "harness-issues" }
+  | { id: "harness-prs"; kind: "harness-prs" }
   /**
    * An issue opened in the issues list's shared panel, or beside a thread. Like `pull-request`,
    * the reference lives in the id so several issues can stay open as peer tabs.
@@ -362,6 +376,20 @@ const singletonSurface = (
       return { id: "pull-requests", kind };
     case "subagents":
       return { id: "subagents", kind };
+    case "harness-worker":
+      return { id: "harness-worker", kind };
+    case "harness-git-graph":
+      return { id: "harness-git-graph", kind };
+    case "harness-inbox":
+      return { id: "harness-inbox", kind };
+    case "harness-kanban":
+      return { id: "harness-kanban", kind };
+    case "harness-usage":
+      return { id: "harness-usage", kind };
+    case "harness-issues":
+      return { id: "harness-issues", kind };
+    case "harness-prs":
+      return { id: "harness-prs", kind };
     case "device":
       return { id: "device", kind };
   }

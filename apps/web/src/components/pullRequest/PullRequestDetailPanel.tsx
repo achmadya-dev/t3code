@@ -138,6 +138,7 @@ import { openOnHostLabel } from "./pullRequestLinkContextMenu";
 import { PullRequestMarkdownContext } from "./PullRequestMarkdown";
 import { pullRequestMarkdownExtensions } from "./pullRequestMarkdown.logic";
 import { PullRequestComposer } from "./PullRequestComposer";
+import { SendToCoordinatorBar } from "../../harness/components/SendToCoordinatorBar";
 import { PullRequestSummaryTab } from "./PullRequestSummaryTab";
 import { PullRequestTimelineTab } from "./PullRequestTimelineTab";
 import {
@@ -2462,6 +2463,21 @@ export function PullRequestDetailPanel({
                   {...(codeTabAvailable ? { onOpenFile: openFileInCodeStable } : {})}
                   onRefresh={refreshDetail}
                   onRefreshChecks={refreshFromHostStable}
+                  footer={
+                    <div className="pb-16">
+                      <SendToCoordinatorBar
+                        target={{
+                          kind: "pull-request",
+                          repository: detail.repository,
+                          number: detail.number,
+                          title: detail.title,
+                          headBranch: detail.headBranch,
+                          baseBranch: detail.baseBranch,
+                          url: detail.url,
+                        }}
+                      />
+                    </div>
+                  }
                 />
               </div>
             ) : null}

@@ -216,7 +216,11 @@ function DialogPopup({
         style={
           variant === "media"
             ? ({ "--media-dialog-titlebar-height": `${nativeTitlebarHeight}px` } as CSSProperties)
-            : undefined
+            : nativeTitlebarHeight > 0
+              ? ({
+                  paddingTop: `max(1rem, ${nativeTitlebarHeight + 8}px)`,
+                } as CSSProperties)
+              : undefined
         }
       >
         {variant === "media" && mediaControlsPlacement === "inside" && nativeTitlebarHeight > 0 && (

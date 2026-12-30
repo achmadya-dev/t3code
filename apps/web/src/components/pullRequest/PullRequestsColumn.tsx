@@ -3,7 +3,6 @@ import { T, useGT, useMessages } from "gt-react";
 import { Plug2Icon, SearchIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 
-import { isElectron } from "~/env";
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { RefreshIcon } from "../ui/refresh-icon";
@@ -183,11 +182,10 @@ export function PullRequestsColumn({
       )}
     >
       <WorkspacePageHeader
-        electron={isElectron}
-        reserveNativeControls={!rightPanelOpen}
+        electron={false}
+        reserveNativeControls={false}
         className="relative bg-background"
       >
-        {titlebarControls}
         {condensed ? (
           <WorkspaceBreadcrumb ariaLabel={gt`Pull request scope`} className="overflow-hidden">
             <WorkspaceBreadcrumbItem current className={cn(searchExpanded && "sr-only")}>
@@ -244,7 +242,8 @@ export function PullRequestsColumn({
             <PullRequestRefreshControl compact refreshing={refreshing} onRefresh={onRefresh} />
           </div>
         ) : null}
-        {rightPanelControl}
+        {titlebarControls}
+        {rightPanelOpen ? rightPanelControl : null}
       </WorkspacePageHeader>
 
       <div

@@ -1,0 +1,196 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  buildCoordinatorPolicyInlineSummary,
+  buildCoordinatorPolicySyncPrompt,
+  buildInboxEnrichPrompt,
+  buildInboxOptionPrompt,
+  buildIssueDelegatePrompt,
+  buildPrDelegatePrompt,
+  buildWorkerQuickActionPrompt,
+  parseHarnessInboxBlocks,
+  parseWorkerStatusTags,
+} from "./coordinatorBridge";
+import { DEFAULT_COORDINATOR_SETTINGS } from "./harnessStore";
+
+describe("parseHarnessInboxBlocks", () => {
+  it("parses valid fenced harness-inbox JSON block", () => {
+    const sample = `
+Here is the research summary:
+
+\`\`\`harness-inbox
+{
+  "id": "i12",
+  "title": "Research AI Harness",
+  "ask": "Start research now or draft the script directly?",
+  "category": "decision",
+  "urgency": "today",
+  "context": "There are 3 related issues in the repo.",
+  "links": [
+    { "label": "Issue #8", "url": "https://github.com/org/repo/issues/8" },
+    { "label": "Invalid", "url": "javascript:void(0)" },
+    { "label": "Local", "url": "file:///tmp/untrusted" }
+  ],
+  "options": [
+    { "key": "a", "label": "Quick research first" },
+    { "key": "b", "label": "Write full script", "description": "Takes longer" }
+  ],
+  "relatedThread": "env:thread-1"
+}
+\`\`\`
+`;
+    const parsed = parseHarnessInboxBlocks(sample);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]).toMatchObject({
+      id: "i12",
+      title: "Research AI Harness",
+      category: "decision",
+      urgency: "today",
+      relatedThreadKey: "env:thread-1",
+    });
+    expect(parsed[0]?.options).toHaveLength(2);
+    expect(parsed[0]?.links).toEqual([
+      { label: "Issue #8", url: "https://github.com/org/repo/issues/8" },
+    ]);
+  });
+
+  it("handles multiple blocks and safely skips malformed JSON", () => {
+    const sample = `
+\`\`\`harness-inbox
+{ invalid json
+\`\`\`
+\`\`\`harness-inbox
+{"id":"i1","title":"Valid 1","category":"unknown","options":[{"label":"Auto-key option"}]}
+\`\`\`
+\`\`\`harness-inbox
+{"id":"i2","title":"Valid 2","urgency":"urgent"}
+\`\`\`
+`;
+    const parsed = parseHarnessInboxBlocks(sample);
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0]?.id).toBe("i1");
+    expect(parsed[0]?.category).toBeUndefined();
+    expect(parsed[0]?.options?.[0]?.key).toBe("a");
+    expect(parsed[1]?.id).toBe("i2");
+    expect(parsed[1]?.urgency).toBe("urgent");
+  });
+});
+
+describe("parseWorkerStatusTags", () => {
+  it("extracts English and legacy phase, decision, and next step tags", () => {
+    const text = `
+Summary complete.
+PHASE: review
+DECISION: Merge PR #42 or wait for QA?
+NEXT: Waiting on decision for PR #42
+`;
+    expect(parseWorkerStatusTags(text)).toEqual({
+      phase: "review",
+      decision: "Merge PR #42 or wait for QA?",
+      nextStep: "Waiting on decision for PR #42",
+    });
+    expect(parseWorkerStatusTags("PHASE: build\nDECISION: none\nNEXT: run tests")).toEqual({
+      phase: "bikin",
+      decision: null,
+      nextStep: "run tests",
+    });
+  });
+
+  it("treats empty or 'tidak ada' decision as null", () => {
+    expect(parseWorkerStatusTags("DECISION:\nNEXT: check again")).toEqual({
+      phase: null,
+      decision: null,
+      nextStep: "check again",
+    });
+    expect(
+      parseWorkerStatusTags("PHASE: bikin\nDECISION: tidak ada\nNEXT: continue tests"),
+    ).toEqual({
+      phase: "bikin",
+      decision: null,
+      nextStep: "continue tests",
+    });
+  });
+});
+
+describe("prompt builders", () => {
+  it("formats enrich, option, issue, PR, and worker prompts cleanly", () => {
+    expect(
+      buildInboxEnrichPrompt({
+        id: "i7",
+        title: "Check packing button",
+        source: "Quick entry",
+        context: "From team chat",
+        projectName: "invoice-core",
+      }),
+    ).toContain("[HARNESS_INBOX_ENRICH id=i7]");
+
+    expect(
+      buildInboxOptionPrompt(
+        {
+          id: "i7",
+          title: "Packing button",
+          ask: "Who handles this?",
+          source: "Worker",
+          links: [{ label: "FE #10", url: "https://example.com/10" }],
+          relatedThreadKey: "env:t1",
+        },
+        { key: "b", label: "Keep with team" },
+      ),
+    ).toContain("[Inbox i7] choose: b: Keep with team");
+
+    expect(
+      buildIssueDelegatePrompt(
+        { repository: "org/app", key: "123", title: "Fix login", url: "https://example.com/123" },
+        "Work up to draft PR",
+      ),
+    ).toContain("[ISSUE org/app#123] Work up to draft PR");
+
+    expect(
+      buildPrDelegatePrompt(
+        {
+          repository: "org/app",
+          number: 45,
+          title: "Add harness",
+          headBranch: "feat/a",
+          baseBranch: "main",
+        },
+        "Review first",
+      ),
+    ).toContain("[PR org/app#45] Review first");
+
+    expect(
+      buildWorkerQuickActionPrompt(
+        {
+          title: "backend",
+          projectName: "invoice-core",
+          branch: "feat/x",
+          threadKey: "e:t",
+          decisionPrompt: "Use new schema?",
+        },
+        "summarize",
+      ),
+    ).toContain("summarize the latest status");
+
+    const policyPrompt = buildCoordinatorPolicySyncPrompt({
+      alias: "Karina",
+      maxWorkers: 8,
+      settings: {
+        ...DEFAULT_COORDINATOR_SETTINGS,
+        responseLanguage: "en",
+        delegationMode: "plan-first",
+        customInstructions: "Always run tests before replying.",
+      },
+    });
+    expect(policyPrompt).toContain("[HARNESS_COORDINATOR_POLICY]");
+    expect(policyPrompt).toContain("Max concurrent workers: 8");
+    expect(policyPrompt).toContain("Response language: English");
+    expect(policyPrompt).toContain("Always run tests before replying.");
+
+    expect(
+      buildCoordinatorPolicyInlineSummary(8, {
+        ...DEFAULT_COORDINATOR_SETTINGS,
+        delegationMode: "plan-first",
+      }),
+    ).toBe("Policy: max 8 active workers · workspace=worktree · mode=plan-first");
+  });
+});
