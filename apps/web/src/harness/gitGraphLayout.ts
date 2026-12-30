@@ -65,13 +65,14 @@ export function computeGitGraphLayout(commits: readonly GraphCommitInput[]): Gra
     }
   };
 
-  const findEmptySlot = (preferredStart = 0) => {
+  const findEmptySlot = (preferredStart = 0, isBlocked?: (idx: number) => boolean) => {
+    const isFree = (idx: number) => lanes[idx] === null && !(isBlocked?.(idx) ?? false);
     for (let i = preferredStart; i < lanes.length; i += 1) {
-      if (lanes[i] === null) return i;
+      if (isFree(i)) return i;
     }
     if (preferredStart > 0) {
       for (let i = 0; i < Math.min(preferredStart, lanes.length); i += 1) {
-        if (lanes[i] === null) return i;
+        if (isFree(i)) return i;
       }
     }
     lanes.push(null);
@@ -122,6 +123,7 @@ export function computeGitGraphLayout(commits: readonly GraphCommitInput[]): Gra
     }
 
     const rowWidthBefore = Math.max(lanes.length, lane + 1);
+    const lanesBeforeBottom = [...lanes];
     const parents = commit.parents;
     const isMerge = parents.length > 1;
     const isRoot = parents.length === 0;
@@ -167,14 +169,24 @@ export function computeGitGraphLayout(commits: readonly GraphCommitInput[]): Gra
         const parentSha = parents[p]!;
         const existingLane = lanes.findIndex((sha) => sha === parentSha);
         if (existingLane >= 0) {
-          edges.push({
-            fromLane: lane,
-            toLane: existingLane,
-            colorIndex: laneColors[existingLane] ?? colorIndex,
-            kind: "bottom",
-          });
+          if (
+            !edges.some(
+              (edge) =>
+                edge.kind === "bottom" && edge.fromLane === lane && edge.toLane === existingLane,
+            )
+          ) {
+            edges.push({
+              fromLane: lane,
+              toLane: existingLane,
+              colorIndex: laneColors[existingLane] ?? colorIndex,
+              kind: "bottom",
+            });
+          }
         } else {
-          const branchSlot = findEmptySlot(lane + 1);
+          const branchSlot = findEmptySlot(
+            lane + 1,
+            (idx) => lanesBeforeBottom[idx] !== null && lanesBeforeBottom[idx] !== undefined,
+          );
           const branchColor = allocateColor();
           lanes[branchSlot] = parentSha;
           laneColors[branchSlot] = branchColor;
@@ -188,20 +200,20 @@ export function computeGitGraphLayout(commits: readonly GraphCommitInput[]): Gra
       }
     }
 
-    // Bottom pass-through edges for every other occupied lane.
+    // Bottom pass-through edges for every other lane that carried a line from above.
     for (let i = 0; i < lanes.length; i += 1) {
-      if (lanes[i] === null || lanes[i] === undefined) continue;
+      const expected = lanes[i];
+      if (expected === null || expected === undefined) continue;
+      if (i === lane || lanesBeforeBottom[i] !== expected) continue;
       if (
         !edges.some((edge) => edge.kind === "bottom" && edge.fromLane === i && edge.toLane === i)
       ) {
-        if (i !== lane) {
-          edges.push({
-            fromLane: i,
-            toLane: i,
-            colorIndex: laneColors[i] ?? 0,
-            kind: "bottom",
-          });
-        }
+        edges.push({
+          fromLane: i,
+          toLane: i,
+          colorIndex: laneColors[i] ?? 0,
+          kind: "bottom",
+        });
       }
     }
 
