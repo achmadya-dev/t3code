@@ -9,6 +9,7 @@ export type CoordinatorSettingsTab = "identity" | "workers" | "guardrails";
 export type CoordinatorResponseLanguage = "id" | "en" | "auto";
 export type CoordinatorWorkspaceStrategy = "worktree" | "project-root" | "ask";
 export type CoordinatorDelegationMode = "autonomous-local" | "plan-first" | "research-only";
+export type CoordinatorInboxDispatchMode = "side-chat" | "main";
 
 export interface HarnessCoordinatorGuardrails {
   readonly requireApprovalGitPushPr: boolean;
@@ -22,6 +23,8 @@ export interface HarnessCoordinatorSettings {
   readonly defaultWorkspaceStrategy: CoordinatorWorkspaceStrategy;
   readonly delegationMode: CoordinatorDelegationMode;
   readonly autoEnrichInbox: boolean;
+  readonly inboxDispatchMode: CoordinatorInboxDispatchMode;
+  readonly autoSyncInboxSideChats: boolean;
   readonly autoGroupWorkers: boolean;
   readonly showSettledInKanban: boolean;
   readonly staleWorkerHours: number;
@@ -85,6 +88,10 @@ export interface HarnessInboxItem {
   readonly chosenOptionKey?: string | null | undefined;
   readonly chosenOptionLabel?: string | null | undefined;
   readonly chosenAt?: string | null | undefined;
+  readonly sideChatThreadId?: ThreadId | null | undefined;
+  readonly sideChatEnvironmentId?: EnvironmentId | null | undefined;
+  readonly sideChatMergedRunId?: string | null | undefined;
+  readonly sideChatSyncedAt?: string | null | undefined;
   readonly projectName?: string;
 }
 
@@ -152,6 +159,10 @@ export interface UnifiedInboxEntry {
   readonly chosenOptionKey?: string | null | undefined;
   readonly chosenOptionLabel?: string | null | undefined;
   readonly chosenAt?: string | null | undefined;
+  readonly sideChatThreadId?: ThreadId | null | undefined;
+  readonly sideChatEnvironmentId?: EnvironmentId | null | undefined;
+  readonly sideChatMergedRunId?: string | null | undefined;
+  readonly sideChatSyncedAt?: string | null | undefined;
   readonly threadRef?: ScopedThreadRef;
   readonly threadTitle?: string;
   readonly workflowRun?: {

@@ -252,10 +252,16 @@ it("renders Kanban capacity, hides settled threads by default, returns focus on 
   await expect.element(maxInput).toBeVisible();
   await maxInput.fill("8");
   await page.getByRole("switch", { name: "Auto-enrich new Inbox tasks" }).click();
+  const autoSyncSwitch = page.getByRole("switch", {
+    name: "Auto-sync Inbox side chats back to Karina",
+  });
+  await expect.element(autoSyncSwitch).toBeVisible();
+  await autoSyncSwitch.click();
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
   expect(useHarnessStore.getState().maxWorkers).toBe(8);
   expect(useHarnessStore.getState().coordinatorSettings.autoEnrichInbox).toBe(false);
+  expect(useHarnessStore.getState().coordinatorSettings.autoSyncInboxSideChats).toBe(false);
   await expect.element(page.getByText("1 / 8")).toBeVisible();
 });
 
@@ -348,6 +354,8 @@ it("shows clear chosen/sent state on selected Inbox options", async () => {
     chosenOptionLabel: "Audit & push fork",
     chosenAt: now,
     lastSentAt: now,
+    sideChatEnvironmentId: environmentId,
+    sideChatThreadId: ThreadId.make("inbox-side-chat"),
   });
   await using _screen = await render(
     harness(
@@ -360,9 +368,12 @@ it("shows clear chosen/sent state on selected Inbox options", async () => {
     ),
   );
   await expect.element(page.getByText("Choice sent (A)")).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Open side chat" })).toBeVisible();
   await expect
     .element(page.getByRole("button", { name: /Audit & push fork/ }))
     .toHaveAttribute("aria-pressed", "true");
+  await expect.element(page.getByRole("button", { name: /Audit & push fork/ })).toBeDisabled();
+  await expect.element(page.getByRole("button", { name: /Keep local/ })).toBeDisabled();
   await expect
     .element(page.getByRole("button", { name: /Audit & push fork/ }))
     .toContainHTML("Sent");

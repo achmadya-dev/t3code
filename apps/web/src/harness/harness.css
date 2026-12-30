@@ -713,7 +713,8 @@
   cursor: default;
 }
 .harness-option[data-dimmed="true"] {
-  opacity: 0.62;
+  opacity: 0.55;
+  cursor: default;
 }
 .harness-option[data-dimmed="true"]:hover:not(:disabled) {
   opacity: 1;

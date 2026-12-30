@@ -1,6 +1,8 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  buildConnectedInboxContextNote,
   buildCoordinatorPolicyInlineSummary,
   buildCoordinatorPolicySyncPrompt,
   buildInboxEnrichPrompt,
@@ -12,6 +14,7 @@ import {
   parseWorkerStatusTags,
 } from "./coordinatorBridge";
 import { DEFAULT_COORDINATOR_SETTINGS } from "./harnessStore";
+import type { HarnessInboxItem } from "./types";
 
 describe("parseHarnessInboxBlocks", () => {
   it("parses valid fenced harness-inbox JSON block", () => {
@@ -184,6 +187,8 @@ describe("prompt builders", () => {
     expect(policyPrompt).toContain("[HARNESS_COORDINATOR_POLICY]");
     expect(policyPrompt).toContain("Max concurrent workers: 8");
     expect(policyPrompt).toContain("Response language: English");
+    expect(policyPrompt).toContain("Inbox delivery mode: Side chat (/btw, parallel)");
+    expect(policyPrompt).toContain("Auto-sync Inbox side chats back to coordinator: On");
     expect(policyPrompt).toContain("Always run tests before replying.");
 
     expect(
@@ -192,5 +197,81 @@ describe("prompt builders", () => {
         delegationMode: "plan-first",
       }),
     ).toBe("Policy: max 8 active workers · workspace=worktree · mode=plan-first");
+  });
+});
+
+describe("buildConnectedInboxContextNote", () => {
+  const baseItem = (overrides: Partial<HarnessInboxItem>): HarnessInboxItem => ({
+    id: "i1",
+    title: "Item",
+    ask: "Ask",
+    category: "decision",
+    urgency: "today",
+    status: "open",
+    source: "Inbox",
+    context: "",
+    links: [],
+    options: [],
+    relatedThreadKey: null,
+    history: [],
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    lastSentAt: null,
+    ...overrides,
+  });
+
+  it("returns empty string when no other active items have choices or side chats", () => {
+    expect(
+      buildConnectedInboxContextNote("i1", [
+        baseItem({ id: "i1", chosenOptionKey: "a", chosenOptionLabel: "Self" }),
+        baseItem({ id: "i2", status: "done", chosenOptionKey: "b", chosenOptionLabel: "Done" }),
+        baseItem({ id: "i3" }),
+      ]),
+    ).toBe("");
+  });
+
+  it("summarizes other unsynced active choices and side chats first", () => {
+    const note = buildConnectedInboxContextNote("i-current", [
+      baseItem({ id: "i-current", chosenOptionKey: "a", chosenOptionLabel: "Current" }),
+      baseItem({
+        id: "i-synced",
+        title: "Synced choice",
+        chosenOptionKey: "c",
+        chosenOptionLabel: "Wait",
+        sideChatSyncedAt: "2026-01-02T00:00:00.000Z",
+        updatedAt: "2026-01-05T00:00:00.000Z",
+      }),
+      baseItem({
+        id: "i-chosen",
+        title: "Push frontend",
+        chosenOptionKey: "a",
+        chosenOptionLabel: "Push fork",
+        sideChatEnvironmentId: EnvironmentId.make("local"),
+        sideChatThreadId: ThreadId.make("side-1"),
+        updatedAt: "2026-01-03T00:00:00.000Z",
+      }),
+      baseItem({
+        id: "i-enrich",
+        title: "Investigate bug",
+        sideChatEnvironmentId: EnvironmentId.make("local"),
+        sideChatThreadId: ThreadId.make("side-2"),
+        updatedAt: "2026-01-04T00:00:00.000Z",
+      }),
+      baseItem({
+        id: "i-done",
+        title: "Finished task",
+        status: "done",
+        chosenOptionKey: "a",
+        chosenOptionLabel: "Done",
+      }),
+    ]);
+
+    expect(note).toContain("[Connected Inbox context (other active items)]");
+    expect(note).toContain("- [i-enrich] Investigate bug · in progress in side chat: side-2");
+    expect(note).toContain("- [i-chosen] Push frontend · chose a: Push fork (side chat: side-1)");
+    expect(note).toContain("- [i-synced] Synced choice · chose c: Wait");
+    expect(note).not.toContain("i-current");
+    expect(note).not.toContain("i-done");
+    expect(note.indexOf("i-enrich")).toBeLessThan(note.indexOf("i-synced"));
   });
 });

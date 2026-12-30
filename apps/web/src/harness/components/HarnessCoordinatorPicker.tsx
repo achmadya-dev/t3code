@@ -34,6 +34,7 @@ import {
 } from "../harnessStore";
 import type {
   CoordinatorDelegationMode,
+  CoordinatorInboxDispatchMode,
   CoordinatorResponseLanguage,
   CoordinatorSettingsTab,
   CoordinatorWorkspaceStrategy,
@@ -72,6 +73,14 @@ const DELEGATION_OPTIONS: readonly {
   { value: "autonomous-local", label: "Autonomous local edits & tests" },
   { value: "plan-first", label: "Plan first, wait for approval" },
   { value: "research-only", label: "Research & review only" },
+];
+
+const INBOX_DISPATCH_OPTIONS: readonly {
+  readonly value: CoordinatorInboxDispatchMode;
+  readonly label: string;
+}[] = [
+  { value: "side-chat", label: "Side chat (/btw): parallel, never queues" },
+  { value: "main", label: "Main thread: send directly to coordinator" },
 ];
 
 const STALE_OPTIONS = [
@@ -682,6 +691,36 @@ export function HarnessCoordinatorPicker({
                     </SelectPopup>
                   </Select>
                 </div>
+                <div>
+                  <span className="mb-1 block text-xs font-medium text-muted-foreground">
+                    Inbox delivery mode
+                  </span>
+                  <Select
+                    value={draftSettings.inboxDispatchMode}
+                    onValueChange={(value) => {
+                      if (value) {
+                        updateSettings({
+                          inboxDispatchMode: value as CoordinatorInboxDispatchMode,
+                        });
+                      }
+                    }}
+                  >
+                    <SelectTrigger size="sm" aria-label="Inbox delivery mode">
+                      <SelectValue>
+                        {INBOX_DISPATCH_OPTIONS.find(
+                          (opt) => opt.value === draftSettings.inboxDispatchMode,
+                        )?.label ?? "Side chat (/btw): parallel, never queues"}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup alignItemWithTrigger={false}>
+                      {INBOX_DISPATCH_OPTIONS.map((opt) => (
+                        <SelectItem key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                </div>
               </div>
             </section>
 
@@ -698,6 +737,23 @@ export function HarnessCoordinatorPicker({
                   checked={draftSettings.autoEnrichInbox}
                   aria-label="Auto-enrich new Inbox tasks"
                   onCheckedChange={(checked) => updateSettings({ autoEnrichInbox: checked })}
+                />
+              </div>
+              <div className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
+                <div className="min-w-0">
+                  <div className="text-sm font-medium">
+                    Auto-sync Inbox side chats back to {alias}
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    Merge completed Inbox side chats back into {alias}&apos;s main context once
+                    idle.
+                  </p>
+                </div>
+                <Switch
+                  size="sm"
+                  checked={draftSettings.autoSyncInboxSideChats}
+                  aria-label={`Auto-sync Inbox side chats back to ${alias}`}
+                  onCheckedChange={(checked) => updateSettings({ autoSyncInboxSideChats: checked })}
                 />
               </div>
               <div className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">

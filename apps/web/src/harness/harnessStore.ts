@@ -4,6 +4,7 @@ import { createJSONStorage, persist } from "zustand/middleware";
 
 import type {
   CoordinatorDelegationMode,
+  CoordinatorInboxDispatchMode,
   CoordinatorResponseLanguage,
   CoordinatorSettingsTab,
   CoordinatorWorkspaceStrategy,
@@ -27,6 +28,8 @@ export const DEFAULT_COORDINATOR_SETTINGS: HarnessCoordinatorSettings = {
   defaultWorkspaceStrategy: "worktree",
   delegationMode: "autonomous-local",
   autoEnrichInbox: true,
+  inboxDispatchMode: "side-chat",
+  autoSyncInboxSideChats: true,
   autoGroupWorkers: true,
   showSettledInKanban: false,
   staleWorkerHours: 24,
@@ -51,6 +54,7 @@ const VALID_DELEGATION_MODES = new Set<CoordinatorDelegationMode>([
   "plan-first",
   "research-only",
 ]);
+const VALID_INBOX_DISPATCH_MODES = new Set<CoordinatorInboxDispatchMode>(["side-chat", "main"]);
 
 export function normalizeCoordinatorSettings(
   partial?: Partial<HarnessCoordinatorSettings> | null,
@@ -79,6 +83,14 @@ export function normalizeCoordinatorSettings(
       typeof partial?.autoEnrichInbox === "boolean"
         ? partial.autoEnrichInbox
         : DEFAULT_COORDINATOR_SETTINGS.autoEnrichInbox,
+    inboxDispatchMode:
+      partial?.inboxDispatchMode && VALID_INBOX_DISPATCH_MODES.has(partial.inboxDispatchMode)
+        ? partial.inboxDispatchMode
+        : DEFAULT_COORDINATOR_SETTINGS.inboxDispatchMode,
+    autoSyncInboxSideChats:
+      typeof partial?.autoSyncInboxSideChats === "boolean"
+        ? partial.autoSyncInboxSideChats
+        : DEFAULT_COORDINATOR_SETTINGS.autoSyncInboxSideChats,
     autoGroupWorkers:
       typeof partial?.autoGroupWorkers === "boolean"
         ? partial.autoGroupWorkers
@@ -199,6 +211,10 @@ export interface HarnessStoreState {
         | "chosenOptionKey"
         | "chosenOptionLabel"
         | "chosenAt"
+        | "sideChatThreadId"
+        | "sideChatEnvironmentId"
+        | "sideChatMergedRunId"
+        | "sideChatSyncedAt"
         | "projectName"
       >
     >,

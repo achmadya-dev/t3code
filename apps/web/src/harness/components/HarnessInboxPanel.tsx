@@ -1,5 +1,8 @@
 /* oxlint-disable t3code/no-untranslated-copy -- custom agent harness UI */
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
+import { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { isWebUrl } from "@t3tools/shared/url";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -10,9 +13,11 @@ import {
   ChevronRightIcon,
   CircleDotIcon,
   InboxIcon,
+  MessageSquareIcon,
   PlusIcon,
+  RefreshCwIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { readIssueListPreferences } from "../../components/issue/issueListPreferences";
 import { PullRequestGlyph } from "../../components/pullRequest/pullRequestIcons";
 import { readPullRequestListPreferences } from "../../components/pullRequest/pullRequestListPreferences";
@@ -40,13 +45,16 @@ import {
 } from "../../components/ui/select";
 import { Textarea } from "../../components/ui/textarea";
 import { toastManager } from "../../components/ui/toast";
+import { useRightPanelStore } from "../../rightPanelStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { useProjects } from "../../state/entities";
+import { useProjects, useQuietThreadShell, useThreadOutline } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import {
   buildInboxEnrichPrompt,
   buildInboxOptionPrompt,
+  mergeInboxSideChatToCoordinator,
+  sendInboxMessageToCoordinator,
   sendMessageToCoordinator,
 } from "../coordinatorBridge";
 import {
@@ -104,6 +112,9 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [choosingKey, setChoosingKey] = useState<string | null>(null);
+  const [syncingSideChat, setSyncingSideChat] = useState(false);
+  const inFlightChoiceIdsRef = useRef<Set<string>>(new Set());
+  const inFlightEnrichIdsRef = useRef<Set<string>>(new Set());
 
   const waitingEntries = entries.filter(isWaitingEntry);
   const taskEntries = entries.filter((entry) => !isWaitingEntry(entry));
@@ -115,25 +126,88 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
     active?.source === "custom" ? s.inboxItems.find((item) => item.id === active.id) : undefined,
   );
 
+  const sideChatRef: ScopedThreadRef | null =
+    active?.sideChatThreadId && active.sideChatEnvironmentId
+      ? { environmentId: active.sideChatEnvironmentId, threadId: active.sideChatThreadId }
+      : null;
+  const sideChatShell = useQuietThreadShell(sideChatRef);
+  const sideChatDetailRef =
+    sideChatShell && !sideChatShell.archivedAt && !sideChatShell.deletedAt ? sideChatRef : null;
+  const sideChatOutline = useThreadOutline(sideChatDetailRef);
+
+  const coordinatorRef: ScopedThreadRef | null =
+    coordinator && sideChatRef && sideChatRef.environmentId === coordinator.environmentId
+      ? { environmentId: coordinator.environmentId, threadId: coordinator.threadId }
+      : null;
+  const coordinatorShell = useQuietThreadShell(coordinatorRef);
+  const coordinatorDetailRef =
+    coordinatorShell && !coordinatorShell.archivedAt && !coordinatorShell.deletedAt
+      ? coordinatorRef
+      : null;
+  const coordinatorOutline = useThreadOutline(coordinatorDetailRef);
+
+  const sideChatWorking = sideChatShell ? isThreadWorking(sideChatShell) : false;
+  const sideChatNeedsAttention = Boolean(
+    sideChatShell?.hasPendingApprovals || sideChatShell?.hasPendingUserInput,
+  );
+  const latestSideChatMergeRun = sideChatOutline
+    ? resolveLatestMergeBackRun(sideChatOutline.projection)
+    : null;
+  const isSideChatSynced = Boolean(
+    latestSideChatMergeRun && active?.sideChatMergedRunId === latestSideChatMergeRun.id,
+  );
+  const coordinatorBusyOrQueued =
+    coordinatorOutline?.projection.runs.some(
+      (run) =>
+        run.status === "preparing" ||
+        run.status === "starting" ||
+        run.status === "running" ||
+        run.status === "waiting" ||
+        run.status === "queued",
+    ) ?? false;
+  const hasOtherPendingMergeBack =
+    coordinatorOutline?.projection.contextTransfers.some(
+      (transfer) =>
+        transfer.type === "merge_back" &&
+        transfer.status === "pending" &&
+        transfer.targetThreadId === coordinator?.threadId &&
+        transfer.sourceThreadId !== sideChatRef?.threadId,
+    ) ?? false;
+  const canManualSyncSideChat = Boolean(
+    coordinator &&
+    sideChatDetailRef &&
+    coordinatorDetailRef &&
+    latestSideChatMergeRun &&
+    !isSideChatSynced &&
+    !coordinatorBusyOrQueued &&
+    !hasOtherPendingMergeBack,
+  );
+
   const enrich = async (item: HarnessInboxItem) => {
-    if (!coordinator || busy) return;
+    if (!coordinator || busy || inFlightEnrichIdsRef.current.has(item.id)) return;
+    inFlightEnrichIdsRef.current.add(item.id);
     setBusy(true);
     update(item.id, { status: "enriching" });
     try {
-      const result = await sendMessageToCoordinator(buildInboxEnrichPrompt(item), {
+      const result = await sendInboxMessageToCoordinator(item, buildInboxEnrichPrompt(item), {
         successTitle: `Sent to ${coordinator.alias}`,
       });
-      if (result.ok)
+      if (result.ok) {
         update(
           item.id,
           { lastSentAt: new Date().toISOString() },
-          `Sent to ${coordinator.alias} for enrichment`,
+          result.mode === "side-chat"
+            ? `Sent to ${coordinator.alias} (side chat)`
+            : `Sent to ${coordinator.alias} for enrichment`,
         );
-      else update(item.id, { status: "open" }, "Not sent. Try again.");
+      } else {
+        update(item.id, { status: "open" }, "Not sent. Try again.");
+      }
     } catch {
       update(item.id, { status: "open" }, "Failed to send. Try again.");
       toastManager.add({ type: "error", title: "Task saved, but could not be sent." });
     } finally {
+      inFlightEnrichIdsRef.current.delete(item.id);
       setBusy(false);
     }
   };
@@ -151,7 +225,15 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
   };
 
   const choose = async (entry: UnifiedInboxEntry, option: HarnessInboxOption) => {
-    if (busy || (option.requireReason && !reason.value.trim())) return;
+    if (
+      busy ||
+      (selectedItem &&
+        (selectedItem.chosenOptionKey || inFlightChoiceIdsRef.current.has(selectedItem.id))) ||
+      (option.requireReason && !reason.value.trim())
+    ) {
+      return;
+    }
+    if (selectedItem) inFlightChoiceIdsRef.current.add(selectedItem.id);
     setBusy(true);
     setChoosingKey(option.key);
     try {
@@ -179,7 +261,8 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
           toastManager.add({ type: "success", title: "Workflow answer submitted" });
         }
       } else if (selectedItem) {
-        const res = await sendMessageToCoordinator(
+        const res = await sendInboxMessageToCoordinator(
+          selectedItem,
           buildInboxOptionPrompt(selectedItem, option, {
             maxWorkers,
             settings: coordinatorSettings,
@@ -195,11 +278,14 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
               chosenOptionLabel: option.label,
               chosenAt: now,
             },
-            `Choice sent · ${option.key.toUpperCase()}: ${option.label}`,
+            res.mode === "side-chat"
+              ? `Choice sent via side chat · ${option.key.toUpperCase()}: ${option.label}`
+              : `Choice sent · ${option.key.toUpperCase()}: ${option.label}`,
           );
         }
       }
     } finally {
+      if (selectedItem) inFlightChoiceIdsRef.current.delete(selectedItem.id);
       setChoosingKey(null);
       setBusy(false);
     }
@@ -216,7 +302,9 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
       ]
         .filter(Boolean)
         .join("\n");
-      const result = await sendMessageToCoordinator(body);
+      const result = selectedItem
+        ? await sendInboxMessageToCoordinator(selectedItem, body)
+        : await sendMessageToCoordinator(body);
       if (result.ok) {
         if (active.source === "custom")
           update(
@@ -229,6 +317,45 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
     } finally {
       setBusy(false);
     }
+  };
+
+  const syncSideChatNow = async () => {
+    if (!coordinator || !sideChatDetailRef || !latestSideChatMergeRun || syncingSideChat) return;
+    setSyncingSideChat(true);
+    try {
+      const res = await mergeInboxSideChatToCoordinator({
+        itemId: active!.id,
+        environmentId: coordinator.environmentId,
+        sideChatThreadId: sideChatDetailRef.threadId,
+        coordinatorThreadId: coordinator.threadId,
+        coordinatorAlias: coordinator.alias,
+        runId: latestSideChatMergeRun.id,
+      });
+      if (res.ok) {
+        toastManager.add({
+          type: "success",
+          title: `Synced to ${coordinator.alias}`,
+          description: "Context will be included on your next coordinator message.",
+        });
+      } else {
+        toastManager.add({
+          type: "error",
+          title: "Could not sync side chat",
+          description: res.error,
+        });
+      }
+    } finally {
+      setSyncingSideChat(false);
+    }
+  };
+
+  const openSideChat = () => {
+    if (!sideChatRef || !coordinatorRef) return;
+    useRightPanelStore.getState().openThread(coordinatorRef, sideChatRef.threadId);
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(coordinatorRef),
+    });
   };
 
   const renderEntryRow = (entry: UnifiedInboxEntry) => {
@@ -448,6 +575,53 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
                     <ArrowUpRightIcon />
                   </a>
                 ))}
+              {sideChatRef && coordinatorRef ? (
+                <div className="harness-detail-card flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <span
+                      className="harness-status-pill"
+                      data-tone={
+                        sideChatNeedsAttention
+                          ? "attention"
+                          : sideChatWorking
+                            ? "ink"
+                            : isSideChatSynced
+                              ? "live"
+                              : undefined
+                      }
+                    >
+                      {sideChatNeedsAttention
+                        ? "Side chat needs attention"
+                        : sideChatWorking
+                          ? "Running in side chat…"
+                          : isSideChatSynced
+                            ? `Synced to ${coordinator?.alias ?? "coordinator"}`
+                            : latestSideChatMergeRun
+                              ? "Done in side chat · waiting to sync"
+                              : "Side chat"}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {canManualSyncSideChat ? (
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        disabled={syncingSideChat}
+                        onClick={() => void syncSideChatNow()}
+                      >
+                        <RefreshCwIcon />
+                        {syncingSideChat
+                          ? "Syncing…"
+                          : `Sync to ${coordinator?.alias ?? "coordinator"}`}
+                      </Button>
+                    ) : null}
+                    <Button variant="outline" size="xs" onClick={openSideChat}>
+                      <MessageSquareIcon />
+                      Open side chat
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
               {active.options.length > 0 && (
                 <section className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -483,6 +657,11 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
                     >
                       <CheckCircle2Icon className="size-3.5 shrink-0" />
                       <span>Choice sent ({active.chosenOptionKey.toUpperCase()})</span>
+                      {active.sideChatThreadId ? (
+                        <span className="font-normal text-muted-foreground">
+                          · {isSideChatSynced ? "Synced" : "Side chat"}
+                        </span>
+                      ) : null}
                       {active.chosenAt ? (
                         <span className="font-normal text-muted-foreground">
                           · {formatRelativeTime(active.chosenAt, nowMs)}
@@ -516,7 +695,7 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
                         data-dimmed={hasChoice && !isChosen ? "true" : undefined}
                         disabled={
                           busy ||
-                          isChosen ||
+                          hasChoice ||
                           (!active.workflowRun && !coordinator) ||
                           (opt.requireReason && !reason.value.trim())
                         }

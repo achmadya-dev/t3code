@@ -8,7 +8,7 @@ import { useShownThreadRouteTarget } from "../../hooks/useShownThreadRouteTarget
 import { useRightPanelStore } from "../../rightPanelStore";
 import { useQuietThreadShell } from "../../state/entities";
 import { buildThreadRouteParams } from "../../threadRoutes";
-import { useCoordinatorInboxSync } from "../coordinatorBridge";
+import { CoordinatorInboxSyncHost } from "../coordinatorBridge";
 import { useHarnessWorkers } from "../harnessData";
 import { useHarnessStore } from "../harnessStore";
 import { HarnessCoordinatorPicker } from "./HarnessCoordinatorPicker";
@@ -17,8 +17,6 @@ import { HarnessGitGraphModal } from "./HarnessGitGraphModal";
 import { HarnessWorkerPanel } from "./HarnessWorkerPanel";
 
 export function HarnessOverlayHost() {
-  useCoordinatorInboxSync();
-
   const navigate = useNavigate();
   const { shownTarget } = useShownThreadRouteTarget();
   const activeOverlay = useHarnessStore((s) => s.activeOverlay);
@@ -88,6 +86,7 @@ export function HarnessOverlayHost() {
 
   return (
     <>
+      <CoordinatorInboxSyncHost />
       {activeOverlay === "git-graph" ? <HarnessGitGraphModal threadRef={activeRef} /> : null}
       {showDetailModal ? (
         <HarnessDialog

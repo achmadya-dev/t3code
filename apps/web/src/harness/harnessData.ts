@@ -527,6 +527,14 @@ export function useUnifiedInbox(options: { readonly enabled: boolean }) {
         ? { chosenOptionLabel: item.chosenOptionLabel }
         : {}),
       ...(item.chosenAt !== undefined ? { chosenAt: item.chosenAt } : {}),
+      ...(item.sideChatThreadId !== undefined ? { sideChatThreadId: item.sideChatThreadId } : {}),
+      ...(item.sideChatEnvironmentId !== undefined
+        ? { sideChatEnvironmentId: item.sideChatEnvironmentId }
+        : {}),
+      ...(item.sideChatMergedRunId !== undefined
+        ? { sideChatMergedRunId: item.sideChatMergedRunId }
+        : {}),
+      ...(item.sideChatSyncedAt !== undefined ? { sideChatSyncedAt: item.sideChatSyncedAt } : {}),
       ...(relatedCard ? { threadRef: relatedCard.ref, threadTitle: relatedCard.title } : {}),
     });
   }
