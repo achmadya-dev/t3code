@@ -2,3 +2,20 @@
 [data-file] {
   transition: none;
 }
+
+:host([data-goto-hover="true"]),
+:host([data-goto-hover="true"]) [data-line],
+:host([data-goto-hover="true"]) [data-line] *,
+:host([data-goto-hover="true"]) [data-line-content],
+:host([data-goto-hover="true"]) [data-line-content] * {
+  cursor: pointer !important;
+}
+
+:host([data-goto-resolving="true"]),
+:host([data-goto-resolving="true"]) * {
+  cursor: progress !important;
+}
+
+::highlight(t3-goto-link) {
+  color: light-dark(#0969da, #60a5fa);
+}

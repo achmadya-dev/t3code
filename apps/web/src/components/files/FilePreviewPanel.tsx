@@ -1,6 +1,7 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { type FileTabMode, useRightPanelStore } from "~/rightPanelStore";
 import {
+  ArrowLeftIcon,
   DownloadIcon,
   CopyIcon,
   CheckIcon,
@@ -90,7 +91,8 @@ import { observeResize } from "~/lib/observeResize";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { FILE_PREVIEW_DIALOG_ID } from "~/lib/previewFocus";
 import { PREFERRED_HIGHLIGHTER } from "~/lib/syntaxHighlighting";
-import { cn } from "~/lib/utils";
+import { cn, isMacPlatform } from "~/lib/utils";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { requestWorkspaceFocus } from "~/lib/workspaceFocus";
 import type { ChatFileAttachment } from "~/types";
 import { isHostPath } from "@t3tools/shared/path";
@@ -104,6 +106,34 @@ import {
   type ReviewCommentContext,
 } from "~/reviewCommentContext";
 import { assetEnvironment } from "~/state/assets";
+import { projectContentSearch, projectEnvironment } from "~/state/projects";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import {
+  fetchLspDefinition,
+  fetchLspHover,
+  isLspSupportedPath,
+  isLspWarmCached,
+  warmupLsp,
+} from "~/harness/localBridgeClient";
+import { DefinitionPickerPopover } from "./DefinitionPickerPopover";
+import { GoToHoverOverlay, useGoToHover } from "./GoToHoverOverlay";
+import readOnlySourceCss from "./readOnlySourcePreview.css?inline";
+import {
+  extractGoToTarget,
+  findSymbolInText,
+  parseFileImports,
+  parseTsConfigPaths,
+  rankDefinitionCandidates,
+  resolveCodePointInShadowRoot,
+  resolveCodeTokenInShadowRoot,
+  resolveImportCandidates,
+  resolveNodeModuleEntryPaths,
+  shouldAutoJump,
+  splitPackageSpecifier,
+  type DefinitionCandidate,
+} from "./goToDefinition";
+
+const EDITABLE_SOURCE_UNSAFE_CSS = FILE_LINK_REVEAL_UNSAFE_CSS + "\n" + readOnlySourceCss;
 import { useFileDownload } from "./useFileDownload";
 import { usePreviewAvailable } from "~/browser/previewRuntime";
 import { useEnvironmentHttpBaseUrl, usePrimaryEnvironmentId } from "~/state/environments";
@@ -147,7 +177,10 @@ import {
   FileSurfaceFailure,
   FileSurfaceLoading,
 } from "./fileSurfaceChrome";
-import SourceFilePreview, { type ReadOnlySourceQuoteSelection } from "./ReadOnlySourcePreview";
+import SourceFilePreview, {
+  type GoToDefinitionRequest,
+  type ReadOnlySourceQuoteSelection,
+} from "./ReadOnlySourcePreview";
 import {
   type FileLineSelectionRange,
   FileSelectionToolbar,
@@ -1059,6 +1092,37 @@ interface EditableFileSurfaceProps {
   onPostRender: FilePostRender;
   onPendingChange: (relativePath: string, pending: boolean) => void;
   onEditorChange: (editor: FileEditor | null) => void;
+  onGoToDefinition?: ((request: GoToDefinitionRequest) => void) | undefined;
+  goToWarming?: boolean | undefined;
+  goToResolving?: boolean | undefined;
+  onFetchHoverPreview?:
+    | ((lineNumber: number, column: number, signal: AbortSignal) => Promise<string | null>)
+    | undefined;
+}
+
+const navBackStacksByThreadKey = new Map<
+  string,
+  Array<{ readonly relativePath: string; readonly line: number | null }>
+>();
+
+function pushNavBackEntry(threadKey: string, relativePath: string, line: number | null): void {
+  const stack = navBackStacksByThreadKey.get(threadKey) ?? [];
+  const top = stack.at(-1);
+  if (top?.relativePath === relativePath && top.line === line) return;
+  const next = [...stack.slice(-24), { relativePath, line }];
+  navBackStacksByThreadKey.set(threadKey, next);
+}
+
+function popNavBackEntry(
+  threadKey: string,
+): { readonly relativePath: string; readonly line: number | null } | null {
+  const stack = navBackStacksByThreadKey.get(threadKey);
+  if (!stack || stack.length === 0) return null;
+  const last = stack.at(-1) ?? null;
+  const next = stack.slice(0, -1);
+  if (next.length === 0) navBackStacksByThreadKey.delete(threadKey);
+  else navBackStacksByThreadKey.set(threadKey, next);
+  return last;
 }
 
 interface FileSelectionOverride {
@@ -1079,6 +1143,10 @@ function EditableFileSurface({
   onPostRender,
   onPendingChange,
   onEditorChange,
+  onGoToDefinition,
+  goToWarming,
+  goToResolving,
+  onFetchHoverPreview,
 }: EditableFileSurfaceProps) {
   const diffThemeName = useDiffThemeName(resolvedTheme);
   const view = useOwnerWindow();
@@ -1103,6 +1171,12 @@ function EditableFileSurface({
   const toolbarElementRef = useRef<HTMLDivElement | null>(null);
   const [selectionDismissRevision, setSelectionDismissRevision] = useState(0);
   const [scrollContainer, setScrollContainer] = useState<HTMLElement | null>(null);
+  const { hoveredToken, hoverSignature, clearHover } = useGoToHover({
+    container: scrollContainer,
+    enabled: Boolean(onGoToDefinition),
+    isResolving: goToResolving,
+    fetchHoverPreview: onFetchHoverPreview,
+  });
   const setSurfaceElement = (node: HTMLDivElement | null) => {
     surfaceRef.current = node;
     setScrollContainer(node?.querySelector<HTMLElement>(".file-preview-virtualizer") ?? null);
@@ -1416,7 +1490,91 @@ function EditableFileSurface({
 
   return (
     <EditProvider createEditor={createFileEditor}>
-      <div ref={setSurfaceElement} className="flex min-h-0 flex-1">
+      <div
+        ref={setSurfaceElement}
+        className="flex min-h-0 flex-1"
+        onPointerDownCapture={(event) => {
+          if (
+            !onGoToDefinition ||
+            !(event.metaKey || event.ctrlKey) ||
+            event.altKey ||
+            event.shiftKey ||
+            event.button !== 0
+          ) {
+            return;
+          }
+          const root = event.currentTarget.querySelector("diffs-container")?.shadowRoot;
+          if (!root) return;
+          const liveText = currentContents();
+          const token = resolveCodeTokenInShadowRoot(root, event.clientX, event.clientY);
+          const point = token
+            ? { lineNumber: token.lineNumber, column: token.column }
+            : resolveCodePointInShadowRoot(
+                root,
+                event.clientX,
+                event.clientY,
+                liveText.split(/\r?\n/),
+              );
+          if (!point) return;
+          clearHover();
+          event.preventDefault();
+          event.stopPropagation();
+          onGoToDefinition({
+            ...point,
+            clientX: event.clientX,
+            clientY: event.clientY,
+            contents: liveText,
+          });
+        }}
+        onKeyDownCapture={(event) => {
+          if (event.key !== "F12" || !onGoToDefinition) return;
+          const root = event.currentTarget.querySelector("diffs-container")?.shadowRoot;
+          const doc = event.currentTarget.ownerDocument;
+          const sel = (doc.defaultView ?? window).getSelection();
+          const range = (
+            sel as
+              | (Selection & {
+                  getComposedRanges?: (opts: { shadowRoots: ShadowRoot[] }) => StaticRange[];
+                })
+              | null
+          )?.getComposedRanges?.(root ? { shadowRoots: [root] } : { shadowRoots: [] })[0];
+          if (!root || !range) return;
+          const lineEl =
+            range.startContainer instanceof Element
+              ? range.startContainer.closest("[data-line]")
+              : range.startContainer.parentElement?.closest("[data-line]");
+          const rawLine = lineEl?.getAttribute("data-line");
+          const lineNumber = rawLine ? Number.parseInt(rawLine, 10) : Number.NaN;
+          if (!Number.isFinite(lineNumber) || !lineEl) return;
+          const domRange = doc.createRange();
+          const walker = doc.createTreeWalker(lineEl, NodeFilter.SHOW_TEXT);
+          let column = 0;
+          for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+            const parent = n.parentElement;
+            if (parent?.closest("[data-column-number]")) continue;
+            if (n === range.startContainer) {
+              column += range.startOffset;
+              break;
+            }
+            if (range.startContainer.contains(n)) {
+              domRange.setStart(n, 0);
+              domRange.setEnd(range.startContainer, range.startOffset);
+              column += domRange.toString().length;
+              break;
+            }
+            column += n.nodeValue?.length ?? 0;
+          }
+          const rect = lineEl.getBoundingClientRect();
+          event.preventDefault();
+          onGoToDefinition({
+            lineNumber,
+            column,
+            clientX: rect.left + 80,
+            clientY: rect.bottom,
+            contents: currentContents(),
+          });
+        }}
+      >
         <Virtualizer
           className="file-preview-virtualizer min-h-0 flex-1 overflow-auto"
           config={{
@@ -1440,7 +1598,7 @@ function EditableFileSurface({
               theme: diffThemeName,
               preferredHighlighter: PREFERRED_HIGHLIGHTER,
               themeType: resolvedTheme,
-              unsafeCSS: FILE_LINK_REVEAL_UNSAFE_CSS,
+              unsafeCSS: EDITABLE_SOURCE_UNSAFE_CSS,
               onPostRender: handlePostRender,
             }}
             selectedLines={selectedRange}
@@ -1501,6 +1659,14 @@ function EditableFileSurface({
           onQuote={quoteSelectedRange}
           onComment={commentSelectedRange}
         />
+        {onGoToDefinition ? (
+          <GoToHoverOverlay
+            token={hoveredToken}
+            signature={hoverSignature}
+            isWarming={goToWarming}
+            ownerDocument={scrollContainer?.ownerDocument}
+          />
+        ) : null}
       </div>
     </EditProvider>
   );
@@ -1661,6 +1827,59 @@ function FilePreviewPanelContent({
     reportFailure: false,
     refresh: true,
   });
+  const searchContents = useAtomQueryRunner(projectContentSearch, {
+    reportFailure: false,
+  });
+  const searchEntries = useAtomQueryRunner(projectEnvironment.searchEntries, {
+    reportFailure: false,
+  });
+  const readWorkspaceFile = useAtomQueryRunner(projectEnvironment.readFile, {
+    reportFailure: false,
+  });
+  const threadKeyForNav = scopedThreadKey(threadRef);
+  const [navBackRevision, setNavBackRevision] = useState(0);
+  const [definitionPicker, setDefinitionPicker] = useState<{
+    readonly forPath: string | null;
+    readonly symbol: string;
+    readonly candidates: readonly DefinitionCandidate[];
+    readonly x: number;
+    readonly y: number;
+  } | null>(null);
+  const [lspWarmState, setLspWarmState] = useState<{
+    readonly key: string;
+    readonly status: "ready" | "fallback";
+  } | null>(null);
+  const [resolvingGoTo, setResolvingGoTo] = useState<{
+    readonly forPath: string | null;
+    readonly id: number;
+    readonly symbol: string;
+  } | null>(null);
+  const goToRequestIdRef = useRef(0);
+  const activeDefinitionPicker =
+    definitionPicker?.forPath === relativePath ? definitionPicker : null;
+  const activeResolvingGoTo = resolvingGoTo?.forPath === relativePath ? resolvingGoTo : null;
+  const canGoBack =
+    navBackRevision >= 0 && (navBackStacksByThreadKey.get(threadKeyForNav)?.length ?? 0) > 0;
+  const navigateToDefinition = (
+    targetPath: string,
+    targetLine: number,
+    fromLine?: number | null,
+  ) => {
+    if (relativePath) pushNavBackEntry(threadKeyForNav, relativePath, fromLine ?? revealLine);
+    setNavBackRevision((value) => value + 1);
+    setDefinitionPicker(null);
+    useRightPanelStore.getState().openFile(threadRef, targetPath, targetLine);
+  };
+  const goBackFromDefinition = () => {
+    const previous = popNavBackEntry(threadKeyForNav);
+    setNavBackRevision((value) => value + 1);
+    setDefinitionPicker(null);
+    if (previous) {
+      useRightPanelStore
+        .getState()
+        .openFile(threadRef, previous.relativePath, previous.line ?? undefined);
+    }
+  };
   const openPreview = useAtomCommand(previewEnvironment.open, {
     reportFailure: false,
   });
@@ -1690,6 +1909,223 @@ function FilePreviewPanelContent({
     attachment === undefined && relativePath !== null,
     m,
   );
+  const handleGoToDefinition = useStableCallback((request: GoToDefinitionRequest) => {
+    if (!relativePath || !file.data || file.data.truncated || attachment !== undefined) return;
+    const text = request.contents ?? file.data.contents;
+    const hasUnsavedOverride = selectedFilePending || text !== file.data.contents;
+    const lines = text.split(/\r?\n/);
+    const lineText = lines[request.lineNumber - 1] ?? "";
+    const target = extractGoToTarget(lineText, request.column);
+    const displaySymbol =
+      target?.kind === "symbol" ? target.name : (target?.specifier ?? "definition");
+    const requestId = ++goToRequestIdRef.current;
+    const originPath = relativePath;
+    const originLspKey = `${cwd}|${originPath}`;
+    setResolvingGoTo({ forPath: originPath, id: requestId, symbol: displaySymbol });
+
+    const tryReadText = async (targetPath: string): Promise<string | null> => {
+      const readRes = await readWorkspaceFile({
+        environmentId,
+        input: { cwd, relativePath: targetPath, allowMissing: true },
+      });
+      if (readRes._tag === "Success" && readRes.value.exists !== false) {
+        return readRes.value.contents;
+      }
+      return null;
+    };
+
+    void (async () => {
+      try {
+        // Tier 1: VS Code-grade LSP / TypeScript Language Service via local companion bridge.
+        const lspResult = await fetchLspDefinition({
+          cwd,
+          filePath: relativePath,
+          line: request.lineNumber,
+          character: request.column,
+          ...(hasUnsavedOverride ? { content: text } : {}),
+        });
+        if (goToRequestIdRef.current !== requestId) return;
+        if (lspResult && lspResult.engine !== "none") {
+          setLspWarmState({ key: originLspKey, status: "ready" });
+        }
+        if (lspResult && lspResult.locations.length > 0) {
+          const candidates: DefinitionCandidate[] = lspResult.locations.map((loc, idx) => ({
+            path: loc.relativePath ?? loc.path,
+            lineNumber: loc.line,
+            preview: loc.preview,
+            score: 1000 - idx,
+            isDefinition: true,
+            isExternal: loc.isExternal,
+          }));
+          if (candidates.length === 1) {
+            const first = candidates[0]!;
+            navigateToDefinition(first.path, first.lineNumber, request.lineNumber);
+            return;
+          }
+          setDefinitionPicker({
+            forPath: originPath,
+            symbol: displaySymbol,
+            candidates,
+            x: request.clientX,
+            y: request.clientY,
+          });
+          return;
+        }
+
+        if (!target) {
+          if (lspResult && lspResult.engine !== "none") {
+            // oxlint-disable-next-line t3code/no-untranslated-copy -- custom agent harness UI
+            toastManager.add({ type: "info", title: "No definition found at cursor" });
+          }
+          return;
+        }
+
+        // If LSP ran cleanly and returned no definitions for a symbol, avoid noisy fuzzy matches.
+        if (lspResult && lspResult.engine !== "none" && target.kind === "symbol") {
+          // oxlint-disable-next-line t3code/no-untranslated-copy -- custom agent harness UI
+          toastManager.add({ type: "info", title: `No definition found for "${target.name}"` });
+          return;
+        }
+
+        // Tier 2: Upgraded fallback (tsconfig paths + node_modules/@types + multi-language search).
+        const imports = parseFileImports(text);
+        const specifier =
+          target.kind === "import-path" ? target.specifier : (imports.get(target.name) ?? null);
+        const symbolName = target.kind === "symbol" ? target.name : null;
+
+        if (specifier) {
+          const pkgInfo = splitPackageSpecifier(specifier);
+          if (pkgInfo) {
+            const typesPkg = pkgInfo.packageName.startsWith("@")
+              ? pkgInfo.packageName.slice(1).replace("/", "__")
+              : pkgInfo.packageName;
+            const pkgRoots = [
+              `node_modules/${pkgInfo.packageName}`,
+              `node_modules/@types/${typesPkg}`,
+            ];
+            for (const pkgRoot of pkgRoots) {
+              const pkgJson = await tryReadText(`${pkgRoot}/package.json`);
+              if (goToRequestIdRef.current !== requestId) return;
+              const candidates = pkgJson
+                ? resolveNodeModuleEntryPaths(pkgJson, pkgRoot, pkgInfo.subpath)
+                : resolveImportCandidates(relativePath, `${pkgRoot}/${pkgInfo.subpath}`);
+              for (const candidate of candidates) {
+                const content = await tryReadText(candidate);
+                if (goToRequestIdRef.current !== requestId) return;
+                if (content !== null) {
+                  const line = symbolName ? (findSymbolInText(symbolName, content) ?? 1) : 1;
+                  navigateToDefinition(candidate, line, request.lineNumber);
+                  return;
+                }
+              }
+            }
+          }
+
+          const tsconfigText = await tryReadText("tsconfig.json");
+          if (goToRequestIdRef.current !== requestId) return;
+          const tsPaths = tsconfigText ? parseTsConfigPaths(tsconfigText) : null;
+          const candidates = resolveImportCandidates(relativePath, specifier, tsPaths);
+          for (const candidate of candidates) {
+            if (
+              candidate.startsWith("src/") ||
+              candidate.startsWith("apps/") ||
+              candidate.includes("/")
+            ) {
+              const content = await tryReadText(candidate);
+              if (goToRequestIdRef.current !== requestId) return;
+              if (content !== null) {
+                const line = symbolName ? (findSymbolInText(symbolName, content) ?? 1) : 1;
+                navigateToDefinition(candidate, line, request.lineNumber);
+                return;
+              }
+            }
+          }
+
+          if (target.kind === "import-path") {
+            const queryStem =
+              specifier
+                .split("/")
+                .at(-1)
+                ?.replace(/\.[^.]+$/, "") || specifier;
+            const result = await searchEntries({
+              environmentId,
+              input: { cwd, query: queryStem, limit: 80 },
+            });
+            if (goToRequestIdRef.current !== requestId) return;
+            if (result._tag === "Success") {
+              const entrySet = new Set(
+                result.value.entries.map((entry) => entry.path.replaceAll("\\", "/")),
+              );
+              const hit = candidates.find((candidate) => entrySet.has(candidate));
+              if (hit) {
+                navigateToDefinition(hit, 1, request.lineNumber);
+                return;
+              }
+            }
+            // oxlint-disable-next-line t3code/no-untranslated-copy -- custom agent harness UI
+            toastManager.add({ type: "info", title: `Could not resolve import "${specifier}"` });
+            return;
+          }
+        }
+
+        if (!symbolName) return;
+        const result = await searchContents({
+          environmentId,
+          input: {
+            cwd,
+            query: symbolName,
+            limit: 120,
+            caseSensitive: true,
+            wholeWord: true,
+            useRegex: false,
+          },
+        });
+        if (goToRequestIdRef.current !== requestId) return;
+        const matches = result._tag === "Success" ? result.value.matches : [];
+        const ranked = rankDefinitionCandidates({
+          symbol: symbolName,
+          currentPath: relativePath,
+          currentLine: request.lineNumber,
+          currentText: text,
+          matches,
+          importedSpecifier: specifier,
+        });
+        if (ranked.length === 0) {
+          // oxlint-disable-next-line t3code/no-untranslated-copy -- custom agent harness UI
+          toastManager.add({ type: "info", title: `No definition found for "${symbolName}"` });
+          return;
+        }
+        if (shouldAutoJump(ranked)) {
+          const first = ranked[0]!;
+          navigateToDefinition(first.path, first.lineNumber, request.lineNumber);
+          return;
+        }
+        setDefinitionPicker({
+          forPath: originPath,
+          symbol: symbolName,
+          candidates: ranked,
+          x: request.clientX,
+          y: request.clientY,
+        });
+      } finally {
+        if (goToRequestIdRef.current === requestId) {
+          setResolvingGoTo(null);
+        }
+      }
+    })();
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Alt+ArrowLeft navigates back after Go to Definition
+  useEffect(() => {
+    if (!canGoBack || !openInShortcutEnabled) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.altKey && !event.ctrlKey && !event.metaKey && event.key === "ArrowLeft") {
+        event.preventDefault();
+        goBackFromDefinition();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
   const [fileRefreshRevision, setFileRefreshRevision] = useState(0);
   const attemptedPath = file.readError?.resolvedPath ?? file.readError?.operationPath;
   // Folder links fail file reads; retain mutation refresh to detect conversion to files. Host folders own
@@ -1786,6 +2222,65 @@ function FilePreviewPanelContent({
     !(tableDelimiter && renderTable) &&
     !renderBrowserFile &&
     !isDocument;
+  const isLspCodeFile =
+    showsRawText &&
+    relativePath !== null &&
+    attachment === undefined &&
+    !file.data?.truncated &&
+    isLspSupportedPath(relativePath);
+  const currentFileContents = file.data?.contents;
+  const lspKey = relativePath ? `${cwd}|${relativePath}` : null;
+  const lspStatus: "idle" | "warming" | "ready" | "fallback" =
+    !isLspCodeFile || !relativePath || !lspKey
+      ? "idle"
+      : lspWarmState?.key === lspKey
+        ? lspWarmState.status
+        : isLspWarmCached(cwd, relativePath)
+          ? "ready"
+          : "warming";
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- warms the companion bridge LSP server in the background when a code file opens
+  useEffect(() => {
+    if (!isLspCodeFile || !relativePath || !lspKey) {
+      return;
+    }
+    const alreadyWarm = isLspWarmCached(cwd, relativePath);
+    if (alreadyWarm && !selectedFilePending) {
+      return;
+    }
+    const controller = new AbortController();
+    void warmupLsp({
+      cwd,
+      filePath: relativePath,
+      ...(selectedFilePending && currentFileContents !== undefined
+        ? { content: currentFileContents }
+        : {}),
+      signal: controller.signal,
+    }).then((result) => {
+      if (controller.signal.aborted) return;
+      setLspWarmState({
+        key: lspKey,
+        status: result?.status === "ready" ? "ready" : "fallback",
+      });
+    });
+    return () => controller.abort();
+  }, [cwd, isLspCodeFile, lspKey, relativePath, selectedFilePending, currentFileContents]);
+  const handleFetchHoverPreview = useStableCallback(
+    async (lineNumber: number, column: number, signal: AbortSignal): Promise<string | null> => {
+      if (!isLspCodeFile || !relativePath) return null;
+      const result = await fetchLspHover({
+        cwd,
+        filePath: relativePath,
+        line: lineNumber,
+        character: column,
+        ...(selectedFilePending && file.data ? { content: file.data.contents } : {}),
+        signal,
+      });
+      const raw = result?.hover?.signature;
+      if (!raw) return null;
+      const formatted = raw.replace(/\s+/g, " ").trim().slice(0, 140);
+      return formatted || null;
+    },
+  );
   const mayOpenEditor =
     previewPath !== null &&
     !isHostFile &&
@@ -2025,6 +2520,11 @@ function FilePreviewPanelContent({
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
       {showsHeader ? (
         <div className={FILE_SURFACE_SUBHEADER_CLASS} data-surface-subheader>
+          {canGoBack ? (
+            <FileSurfaceAction label={gt`Go back (Alt+Left)`} onPress={goBackFromDefinition}>
+              <ArrowLeftIcon className="size-3.5" />
+            </FileSurfaceAction>
+          ) : null}
           <ScrollArea
             radius="none"
             ref={breadcrumbRef}
@@ -2046,6 +2546,42 @@ function FilePreviewPanelContent({
               />
             </div>
           </ScrollArea>
+          {activeResolvingGoTo !== null ? (
+            <span
+              role="status"
+              className="flex shrink-0 items-center gap-1.5 rounded-full border border-border/70 bg-muted/60 px-2 py-0.5 text-2xs text-foreground"
+            >
+              <Spinner className="size-3" />
+              <span>{gt`Finding definition…`}</span>
+            </span>
+          ) : isLspCodeFile && lspStatus === "warming" ? (
+            <SharedTooltipTrigger
+              label={gt`Warming up Go to Definition`}
+              render={
+                <span
+                  role="status"
+                  className="flex shrink-0 items-center gap-1.5 rounded-full border border-border/60 bg-muted/40 px-2 py-0.5 text-2xs text-muted-foreground"
+                >
+                  <Spinner className="size-3" />
+                  <span>{gt`Indexing…`}</span>
+                </span>
+              }
+            />
+          ) : isLspCodeFile && lspStatus === "ready" ? (
+            <SharedTooltipTrigger
+              label={
+                typeof navigator !== "undefined" && isMacPlatform(navigator.platform)
+                  ? gt`Go to Definition ready (⌘+Click or F12)`
+                  : gt`Go to Definition ready (Ctrl+Click or F12)`
+              }
+              render={
+                <span className="flex shrink-0 items-center gap-1.5 rounded-full px-1.5 py-0.5 text-2xs text-muted-foreground">
+                  <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
+                  <span>{gt`Ready`}</span>
+                </span>
+              }
+            />
+          ) : null}
           {absolutePath &&
           (environmentId === primaryEnvironmentId ||
             environmentId === hostEnvironmentId ||
@@ -2454,6 +2990,12 @@ function FilePreviewPanelContent({
                 onPostRender={fileLineReveal("codeView")}
                 wordWrap={wordWrap}
                 onQuoteSelection={(selection) => quoteReadOnlySelection(relativePath, selection)}
+                onGoToDefinition={attachment !== undefined ? undefined : handleGoToDefinition}
+                goToWarming={lspStatus === "warming"}
+                goToResolving={activeResolvingGoTo !== null}
+                onFetchHoverPreview={
+                  isLspCodeFile && lspStatus === "ready" ? handleFetchHoverPreview : undefined
+                }
               />
             ) : (
               <DiffWorkerPoolProvider>
@@ -2471,6 +3013,12 @@ function FilePreviewPanelContent({
                   onPostRender={fileLineReveal("virtualizer")}
                   onPendingChange={handlePendingChange}
                   onEditorChange={handleEditorChangeStable}
+                  onGoToDefinition={attachment !== undefined ? undefined : handleGoToDefinition}
+                  goToWarming={lspStatus === "warming"}
+                  goToResolving={activeResolvingGoTo !== null}
+                  onFetchHoverPreview={
+                    isLspCodeFile && lspStatus === "ready" ? handleFetchHoverPreview : undefined
+                  }
                 />
               </DiffWorkerPoolProvider>
             )
@@ -2518,6 +3066,16 @@ function FilePreviewPanelContent({
           </FileExplorerPane>
         ) : null}
       </div>
+      {activeDefinitionPicker ? (
+        <DefinitionPickerPopover
+          symbol={activeDefinitionPicker.symbol}
+          candidates={activeDefinitionPicker.candidates}
+          x={activeDefinitionPicker.x}
+          y={activeDefinitionPicker.y}
+          onSelect={(candidate) => navigateToDefinition(candidate.path, candidate.lineNumber)}
+          onClose={() => setDefinitionPicker(null)}
+        />
+      ) : null}
     </div>
   );
 }

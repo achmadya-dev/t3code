@@ -24,6 +24,16 @@ import {
   isEditableTarget,
   SourceSelection,
 } from "./sourceSelection";
+import { resolveCodePointInShadowRoot, resolveCodeTokenInShadowRoot } from "./goToDefinition";
+import { GoToHoverOverlay, useGoToHover } from "./GoToHoverOverlay";
+
+export interface GoToDefinitionRequest {
+  readonly lineNumber: number;
+  readonly column: number;
+  readonly clientX: number;
+  readonly clientY: number;
+  readonly contents?: string | undefined;
+}
 
 export interface ReadOnlySourceQuoteSelection {
   readonly startLine: number;
@@ -43,14 +53,26 @@ export default function ReadOnlySourcePreview(props: {
   /** Files with more lines than this render without highlighting; omitted keeps Pierre's limit. */
   readonly tokenizeMaxLength?: number;
   readonly onQuoteSelection?: (selection: ReadOnlySourceQuoteSelection) => void;
+  readonly onGoToDefinition?: ((request: GoToDefinitionRequest) => void) | undefined;
+  readonly goToWarming?: boolean | undefined;
+  readonly goToResolving?: boolean | undefined;
+  readonly onFetchHoverPreview?:
+    | ((lineNumber: number, column: number, signal: AbortSignal) => Promise<string | null>)
+    | undefined;
 }) {
   const resolvedTheme = useRenderedAppearance();
   const diffThemeName = useDiffThemeName(resolvedTheme);
   const defaultWordWrap = useClientSettings((settings) => settings.wordWrap);
   const wordWrap = props.wordWrap ?? defaultWordWrap;
-  const { text, onPostRender, onQuoteSelection } = props;
+  const { text, onPostRender, onQuoteSelection, onGoToDefinition } = props;
   const wrapper = useRef<HTMLDivElement>(null);
   const [scrollContainer, setScrollContainer] = useState<HTMLElement | null>(null);
+  const { hoveredToken, hoverSignature, clearHover } = useGoToHover({
+    container: scrollContainer,
+    enabled: Boolean(onGoToDefinition),
+    isResolving: props.goToResolving,
+    fetchHoverPreview: props.onFetchHoverPreview,
+  });
   const [selection] = useState(() => new SourceSelection());
   const rows = fileRows(text);
   // CodeView only re-renders a reused item when its version changes; bump it as streaming or
@@ -167,18 +189,112 @@ export default function ReadOnlySourcePreview(props: {
       placement ?? resolveMountedLineSelectionPlacement(shadowRoot, bounds, range);
     return resolvedPlacement ? { range, placement: resolvedPlacement } : null;
   };
+  const triggerGoToFromKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "F12" && onGoToDefinition) {
+      const root = wrapper.current?.querySelector("diffs-container")?.shadowRoot;
+      const doc = wrapper.current?.ownerDocument ?? document;
+      const sel = (doc.defaultView ?? window).getSelection();
+      const range =
+        root &&
+        (
+          sel as
+            | (Selection & {
+                getComposedRanges?: (opts: { shadowRoots: ShadowRoot[] }) => StaticRange[];
+              })
+            | null
+        )?.getComposedRanges?.({ shadowRoots: [root] })[0];
+      if (root && range) {
+        const lineEl =
+          range.startContainer instanceof Element
+            ? range.startContainer.closest("[data-line]")
+            : range.startContainer.parentElement?.closest("[data-line]");
+        const rawLine = lineEl?.getAttribute("data-line");
+        const lineNumber = rawLine ? Number.parseInt(rawLine, 10) : Number.NaN;
+        if (Number.isFinite(lineNumber) && lineEl) {
+          const domRange = doc.createRange();
+          const walker = doc.createTreeWalker(lineEl, NodeFilter.SHOW_TEXT);
+          let column = 0;
+          for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+            const parent = n.parentElement;
+            if (parent?.closest("[data-column-number]")) continue;
+            if (n === range.startContainer) {
+              column += range.startOffset;
+              break;
+            }
+            if (range.startContainer.contains(n)) {
+              domRange.setStart(n, 0);
+              domRange.setEnd(range.startContainer, range.startOffset);
+              column += domRange.toString().length;
+              break;
+            }
+            column += n.nodeValue?.length ?? 0;
+          }
+          const rect = lineEl.getBoundingClientRect();
+          event.preventDefault();
+          onGoToDefinition({
+            lineNumber,
+            column,
+            clientX: rect.left + 80,
+            clientY: rect.bottom,
+            contents: text,
+          });
+          return;
+        }
+      }
+    }
+    selectAllSource(event);
+  };
   return (
     <div
       ref={wrapper}
       className="contents"
       aria-keyshortcuts="Space Shift+Space"
       onCopy={copySelection}
-      onKeyDown={selectAllSource}
+      onKeyDown={triggerGoToFromKey}
+      onPointerDownCapture={(event) => {
+        if (isElementOfAnyWindow(event.target) && event.target.closest("[data-search-panel]")) {
+          return;
+        }
+        if (
+          !onGoToDefinition ||
+          !(event.metaKey || event.ctrlKey) ||
+          event.altKey ||
+          event.shiftKey ||
+          event.button !== 0
+        ) {
+          return;
+        }
+        const root = event.currentTarget.querySelector("diffs-container")?.shadowRoot;
+        if (!root) return;
+        const token = resolveCodeTokenInShadowRoot(root, event.clientX, event.clientY);
+        const point = token
+          ? { lineNumber: token.lineNumber, column: token.column }
+          : resolveCodePointInShadowRoot(root, event.clientX, event.clientY, text.split(/\r?\n/));
+        if (!point) return;
+        clearHover();
+        event.preventDefault();
+        event.stopPropagation();
+        onGoToDefinition({
+          ...point,
+          clientX: event.clientX,
+          clientY: event.clientY,
+          contents: text,
+        });
+      }}
       onPointerDown={(event) => {
         if (isElementOfAnyWindow(event.target) && event.target.closest("[data-search-panel]")) {
           return;
         }
         const root = event.currentTarget.querySelector("diffs-container")?.shadowRoot;
+        if (
+          onGoToDefinition &&
+          (event.metaKey || event.ctrlKey) &&
+          !event.altKey &&
+          !event.shiftKey &&
+          event.button === 0
+        ) {
+          return;
+        }
         selection.press(event.nativeEvent, root ?? undefined, rows);
       }}
       // Scrolling unmounts rows, and a selection made in the same task has not been reported yet.
@@ -221,6 +337,14 @@ export default function ReadOnlySourcePreview(props: {
             selection.clear();
             scrollContainer?.ownerDocument.defaultView?.getSelection()?.removeAllRanges();
           }}
+        />
+      ) : null}
+      {onGoToDefinition ? (
+        <GoToHoverOverlay
+          token={hoveredToken}
+          signature={hoverSignature}
+          isWarming={props.goToWarming}
+          ownerDocument={scrollContainer?.ownerDocument}
         />
       ) : null}
     </div>

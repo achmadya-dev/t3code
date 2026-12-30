@@ -328,4 +328,108 @@ describe("ReadOnlySourcePreview", () => {
     expect(handled).toBe(true);
     expect(clipboardData.getData("text/plain")).toBe(source);
   });
+
+  it("highlights the hovered symbol with Ctrl held, clears on empty space or release, and invokes onGoToDefinition on Ctrl+click", async () => {
+    const source = 'export const needle = "findme";\n';
+    const onGoToDefinition = vi.fn();
+    await getSyntaxHighlighterPromise("typescript");
+    await using screen = await render(
+      <div className="flex h-100 flex-col">
+        <ReadOnlySourcePreview name="hover.ts" text={source} onGoToDefinition={onGoToDefinition} />
+      </div>,
+    );
+
+    const diffsContainer = await vi.waitFor(() => {
+      const node = screen.container.querySelector<HTMLElement>("diffs-container");
+      expect(node?.shadowRoot?.querySelector("[data-line]")?.textContent).toContain("needle");
+      return node!;
+    });
+    const root = diffsContainer.shadowRoot!;
+    const firstRow = root.querySelector<HTMLElement>("[data-line]")!;
+    const scroller = screen.container.querySelector<HTMLElement>(".file-preview-virtualizer")!;
+
+    const walker = document.createTreeWalker(firstRow, NodeFilter.SHOW_TEXT);
+    let needleNode: Text | null = null;
+    let needleOffset = -1;
+    for (let current = walker.nextNode(); current; current = walker.nextNode()) {
+      const idx = current.nodeValue?.indexOf("needle") ?? -1;
+      if (idx >= 0) {
+        needleNode = current as Text;
+        needleOffset = idx;
+        break;
+      }
+    }
+    expect(needleNode).not.toBeNull();
+    const range = document.createRange();
+    range.setStart(needleNode!, needleOffset);
+    range.setEnd(needleNode!, needleOffset + "needle".length);
+    const rect = range.getBoundingClientRect();
+    const midX = rect.left + rect.width / 2;
+    const midY = rect.top + rect.height / 2;
+
+    scroller.dispatchEvent(
+      new PointerEvent("pointermove", {
+        bubbles: true,
+        clientX: midX,
+        clientY: midY,
+        ctrlKey: true,
+      }),
+    );
+
+    await vi.waitFor(() => {
+      expect(diffsContainer.getAttribute("data-goto-hover")).toBe("true");
+      expect(document.querySelector('[data-goto-hover-underline="true"]')).not.toBeNull();
+    });
+
+    // Moving to empty space past EOL clears hover feedback.
+    const rowRect = firstRow.getBoundingClientRect();
+    scroller.dispatchEvent(
+      new PointerEvent("pointermove", {
+        bubbles: true,
+        clientX: rowRect.right - 8,
+        clientY: midY,
+        ctrlKey: true,
+      }),
+    );
+    await vi.waitFor(() => {
+      expect(diffsContainer.getAttribute("data-goto-hover")).toBeNull();
+      expect(document.querySelector('[data-goto-hover-underline="true"]')).toBeNull();
+    });
+
+    // Hover symbol again, then release Control clears highlight.
+    scroller.dispatchEvent(
+      new PointerEvent("pointermove", {
+        bubbles: true,
+        clientX: midX,
+        clientY: midY,
+        ctrlKey: true,
+      }),
+    );
+    await vi.waitFor(() => {
+      expect(diffsContainer.getAttribute("data-goto-hover")).toBe("true");
+    });
+    window.dispatchEvent(new KeyboardEvent("keyup", { key: "Control", bubbles: true }));
+    await vi.waitFor(() => {
+      expect(diffsContainer.getAttribute("data-goto-hover")).toBeNull();
+      expect(document.querySelector('[data-goto-hover-underline="true"]')).toBeNull();
+    });
+
+    // Ctrl+click triggers onGoToDefinition with exact line and column inside `needle`.
+    firstRow.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        button: 0,
+        clientX: midX,
+        clientY: midY,
+        ctrlKey: true,
+      }),
+    );
+    expect(onGoToDefinition).toHaveBeenCalledTimes(1);
+    const call = onGoToDefinition.mock.calls[0]![0];
+    expect(call.lineNumber).toBe(1);
+    expect(call.column).toBeGreaterThanOrEqual(source.indexOf("needle"));
+    expect(call.column).toBeLessThan(source.indexOf("needle") + "needle".length);
+  });
 });
