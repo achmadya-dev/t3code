@@ -1,7 +1,11 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { AuthSessionState } from "@t3tools/contracts/auth";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { RegistryContext } from "@effect/atom-react";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { type ReactNode } from "react";
@@ -12,15 +16,31 @@ import { render } from "../../test/render";
 import { SharedTooltipProvider } from "../components/ui/shared-tooltip";
 import { useComposerDraftStore } from "../composerDraftStore";
 import appCss from "../index.css?inline";
+import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentProjects } from "../state/projects";
-import { environmentThreadShells } from "../state/threads";
+import { environmentServerConfigsAtom } from "../state/server";
+import { environmentSession } from "../state/session";
+import { environmentThreadShells, threadEnvironment } from "../state/threads";
 import { makeThreadFixture } from "../test-fixtures";
+import { syncWorkerStatusTagsForMessage } from "./coordinatorBridge";
 import { HarnessInboxPanel } from "./components/HarnessInboxPanel";
 import { HarnessKanbanPanel } from "./components/HarnessKanbanPanel";
 import { HarnessOverlayHost } from "./components/HarnessOverlayHost";
 import { HarnessSidebarStrip } from "./components/HarnessSidebarStrip";
 import { ThreadDetailsCoordinatorBoard } from "./components/ThreadDetailsCoordinatorBoard";
 import { useHarnessStore } from "./harnessStore";
+
+const decodeSessionState = Schema.decodeUnknownSync(AuthSessionState);
+const operateSession = decodeSessionState({
+  authenticated: true,
+  scopes: ["orchestration:read", "orchestration:operate"],
+  auth: {
+    policy: "loopback-browser",
+    bootstrapMethods: ["one-time-token"],
+    sessionMethods: ["bearer-access-token"],
+    sessionCookieName: "t3_session",
+  },
+});
 
 const environmentId = EnvironmentId.make("local");
 const projectId = ProjectId.make("coord");
@@ -458,4 +478,333 @@ it("renders Coordinator board inside Details only when connected and opens Spawn
   await expect.element(page.getByRole("textbox", { name: "Task brief" })).toBeVisible();
   await page.getByRole("button", { name: "Cancel" }).click();
   await expect.element(page.getByRole("dialog", { name: "Spawn worker" })).not.toBeInTheDocument();
+});
+
+function installBridgeCommandSpies(stack: DisposableStack, shells: ReadonlyArray<typeof ready>) {
+  const sessionAtom = environmentSession.sessionStateAtom(environmentId);
+  const shellsById = new Map(shells.map((s) => [s.id, s]));
+  const originalGet = appAtomRegistry.get.bind(appAtomRegistry);
+  const getSpy = vi.spyOn(appAtomRegistry, "get").mockImplementation((atom) => {
+    if (atom === sessionAtom) return AsyncResult.success(operateSession) as never;
+    if (atom === environmentServerConfigsAtom) return new Map([[environmentId, {}]]) as never;
+    for (const [id, shell] of shellsById) {
+      if (atom === environmentThreadShells.threadShellAtom(scopeThreadRef(environmentId, id))) {
+        return shell as never;
+      }
+    }
+    return originalGet(atom);
+  });
+  const startTurnSpy = vi
+    .spyOn(threadEnvironment.startTurn, "run")
+    .mockReturnValue(Effect.succeed(undefined as never));
+  const settleSpy = vi
+    .spyOn(threadEnvironment.settle, "run")
+    .mockReturnValue(Effect.succeed(undefined as never));
+  const stopSessionSpy = vi
+    .spyOn(threadEnvironment.stopSession, "run")
+    .mockReturnValue(Effect.succeed(undefined as never));
+
+  stack.defer(() => {
+    getSpy.mockRestore();
+    startTurnSpy.mockRestore();
+    settleSpy.mockRestore();
+    stopSessionSpy.mockRestore();
+  });
+
+  return { startTurnSpy, settleSpy, stopSessionSpy };
+}
+
+it("locks a decision optimistically across Kanban, Inbox, Details board, and modal on quick option click, then re-raises on a new worker message", async () => {
+  using stack = prepare();
+  await using viewport = new AsyncDisposableStack();
+  const { innerWidth, innerHeight } = window;
+  viewport.defer(() => page.viewport(innerWidth, innerHeight));
+  await page.viewport(1160, 760);
+
+  const decisionWorker = makeThreadFixture({
+    environmentId,
+    projectId,
+    id: ThreadId.make("decision-worker"),
+    title: "Release checklist",
+  });
+  const decisionWorkerKey = scopedThreadKey(scopeThreadRef(environmentId, decisionWorker.id));
+  const { startTurnSpy } = installBridgeCommandSpies(stack, [ready, decisionWorker]);
+
+  useHarnessStore.getState().setCoordinator(coordinator);
+  useHarnessStore.getState().setWorkerMeta(decisionWorkerKey, {
+    parsedPhase: "review",
+    parsedDecision: "Merge PR #42?",
+    parsedOptions: [
+      { key: "a", label: "Merge now" },
+      { key: "b", label: "Wait for QA" },
+    ],
+    parsedNextStep: "Waiting on decision",
+    parsedFromMessageId: "msg-1",
+  });
+
+  const registry = AtomRegistry.make({
+    initialValues: [
+      Atom.initialValue(environmentThreadShells.quietThreadShellsAtom, [decisionWorker, ready]),
+      Atom.initialValue(environmentThreadShells.quietThreadShellAtom(ref), ready),
+      Atom.initialValue(environmentProjects.projectsAtom, [
+        {
+          id: projectId,
+          environmentId,
+          title: "t3-coordinator",
+          workspaceRoot: "/test/coordinator",
+          repositoryIdentity: null,
+          defaultModelSelection: null,
+          createdAt: ready.createdAt,
+          updatedAt: ready.updatedAt,
+          scripts: [],
+        },
+      ]),
+    ],
+  });
+  stack.defer(() => registry.dispose());
+
+  await using _screen = await render(
+    <RegistryContext value={registry}>
+      <SharedTooltipProvider>
+        <div className="grid grid-cols-[1fr_280px] gap-4">
+          <div className="h-[460px]">
+            <HarnessKanbanPanel mode="panel" />
+          </div>
+          <ThreadDetailsCoordinatorBoard compact={false} activeThreadRef={ref} />
+        </div>
+        <div className="h-[320px]">
+          <HarnessInboxPanel mode="panel" />
+        </div>
+        <HarnessOverlayHost />
+      </SharedTooltipProvider>
+    </RegistryContext>,
+  );
+
+  // Initially in Needs reply lane and Inbox Waiting on you
+  const needsReplyLane = page.getByRole("region", { name: "Needs reply" });
+  await expect
+    .element(needsReplyLane.getByRole("button", { name: /Release checklist/ }))
+    .toBeVisible();
+  await expect
+    .element(
+      page
+        .getByRole("region", { name: "Waiting on you" })
+        .getByRole("button", { name: /Release checklist/ }),
+    )
+    .toBeVisible();
+
+  await needsReplyLane.getByRole("button", { name: /Release checklist/ }).click();
+  await expect.element(page.getByRole("dialog", { name: "Thread detail" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Resolve" })).toBeVisible();
+  await page.getByRole("button", { name: "a) Merge now" }).click();
+
+  expect(startTurnSpy).toHaveBeenCalledTimes(1);
+  expect(useHarnessStore.getState().workerMetaByThreadKey[decisionWorkerKey]).toMatchObject({
+    decisionHandledForMessageId: "msg-1",
+    handoffStatus: "applying",
+  });
+  await expect.element(page.getByText(/Handed to Karina/i)).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Mark done" })).toBeVisible();
+
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+
+  // Optimistically moved out of Needs reply & Inbox into Running (Applying)
+  await expect
+    .element(needsReplyLane.getByRole("button", { name: /Release checklist/ }))
+    .not.toBeInTheDocument();
+  await expect
+    .element(
+      page
+        .getByRole("region", { name: "Running" })
+        .getByRole("button", { name: /Release checklist/ }),
+    )
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("region", { name: "Running" }).getByText("Applying", { exact: true }))
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("region", { name: "Waiting on you" }))
+    .not.toBeInTheDocument();
+
+  // A new worker message id raises the new DECISION back into Needs reply & Inbox
+  syncWorkerStatusTagsForMessage(
+    decisionWorkerKey,
+    "msg-2",
+    "PHASE: rilis\nDECISION: Deploy to prod?\nOPTIONS: Deploy | Hold\nNEXT: Ready",
+    Date.parse("2026-12-31T00:00:00.000Z"),
+  );
+  await expect
+    .element(needsReplyLane.getByRole("button", { name: /Release checklist/ }))
+    .toBeVisible();
+  await expect
+    .element(
+      page
+        .getByRole("region", { name: "Waiting on you" })
+        .getByRole("button", { name: /Release checklist/ }),
+    )
+    .toBeVisible();
+});
+
+it("calls settle on Resolve, Complete, and Stop (plus stopSession for active worker)", async () => {
+  using stack = prepare();
+  await using viewport = new AsyncDisposableStack();
+  const { innerWidth, innerHeight } = window;
+  viewport.defer(() => page.viewport(innerWidth, innerHeight));
+  await page.viewport(1060, 720);
+
+  const runningWorker = makeThreadFixture({
+    environmentId,
+    projectId,
+    id: ThreadId.make("action-worker"),
+    title: "Actionable worker",
+    runtime: {
+      status: "running",
+      activeRunId: null,
+      providerInstanceId: ProviderInstanceId.make("antigravity"),
+      providerName: "Antigravity",
+      lastError: null,
+      updatedAt: ready.updatedAt,
+    },
+  });
+  const workerKey = scopedThreadKey(scopeThreadRef(environmentId, runningWorker.id));
+  const { startTurnSpy, settleSpy, stopSessionSpy } = installBridgeCommandSpies(stack, [
+    ready,
+    runningWorker,
+  ]);
+
+  useHarnessStore.getState().setCoordinator(coordinator);
+  useHarnessStore.getState().setWorkerMeta(workerKey, {
+    parsedDecision: "Proceed?",
+    parsedFromMessageId: "msg-1",
+  });
+
+  const registry = AtomRegistry.make({
+    initialValues: [
+      Atom.initialValue(environmentThreadShells.quietThreadShellsAtom, [runningWorker, ready]),
+      Atom.initialValue(environmentThreadShells.quietThreadShellAtom(ref), ready),
+      Atom.initialValue(environmentProjects.projectsAtom, [
+        {
+          id: projectId,
+          environmentId,
+          title: "t3-coordinator",
+          workspaceRoot: "/test/coordinator",
+          repositoryIdentity: null,
+          defaultModelSelection: null,
+          createdAt: ready.createdAt,
+          updatedAt: ready.updatedAt,
+          scripts: [],
+        },
+      ]),
+    ],
+  });
+  stack.defer(() => registry.dispose());
+
+  await using _screen = await render(
+    <RegistryContext value={registry}>
+      <SharedTooltipProvider>
+        <div className="h-[680px] w-[1060px]">
+          <HarnessKanbanPanel mode="panel" />
+        </div>
+        <HarnessOverlayHost />
+      </SharedTooltipProvider>
+    </RegistryContext>,
+  );
+
+  await page.getByRole("button", { name: /Actionable worker/ }).click();
+  await expect.element(page.getByRole("dialog", { name: "Thread detail" })).toBeVisible();
+
+  // Resolve settles immediately without needing confirmation
+  await page.getByRole("button", { name: "Resolve" }).click();
+  expect(settleSpy).toHaveBeenCalledTimes(1);
+  expect(useHarnessStore.getState().workerMetaByThreadKey[workerKey]).toMatchObject({
+    decisionHandledForMessageId: "msg-1",
+    handoffStatus: null,
+  });
+
+  // Complete sends to Karina and settles
+  await page.getByRole("button", { name: "Complete" }).click();
+  await page.getByRole("button", { name: "Send request" }).click();
+  expect(startTurnSpy).toHaveBeenCalledTimes(1);
+  expect(settleSpy).toHaveBeenCalledTimes(2);
+
+  // Stop sends to Karina, marks dropped, stops session, and settles
+  await page.getByRole("button", { name: "Stop" }).click();
+  await page.getByRole("button", { name: "Send request" }).click();
+  expect(startTurnSpy).toHaveBeenCalledTimes(2);
+  expect(stopSessionSpy).toHaveBeenCalledTimes(1);
+  expect(settleSpy).toHaveBeenCalledTimes(3);
+  expect(useHarnessStore.getState().workerMetaByThreadKey[workerKey]?.dropped).toBe(true);
+});
+
+it("includes Thread key and applies optimistic Applying lock when replying to a question entry in Inbox", async () => {
+  using stack = prepare();
+  await using viewport = new AsyncDisposableStack();
+  const { innerWidth, innerHeight } = window;
+  viewport.defer(() => page.viewport(innerWidth, innerHeight));
+  await page.viewport(1060, 720);
+
+  const qWorker = makeThreadFixture({
+    environmentId,
+    projectId,
+    id: ThreadId.make("inbox-q-worker"),
+    title: "Check schema migration",
+  });
+  const qWorkerKey = scopedThreadKey(scopeThreadRef(environmentId, qWorker.id));
+  const { startTurnSpy } = installBridgeCommandSpies(stack, [ready, qWorker]);
+
+  useHarnessStore.getState().setCoordinator(coordinator);
+  useHarnessStore.getState().setWorkerMeta(qWorkerKey, {
+    parsedDecision: "Run migration now?",
+    parsedFromMessageId: "msg-q-1",
+  });
+
+  const registry = AtomRegistry.make({
+    initialValues: [
+      Atom.initialValue(environmentThreadShells.quietThreadShellsAtom, [qWorker, ready]),
+      Atom.initialValue(environmentThreadShells.quietThreadShellAtom(ref), ready),
+      Atom.initialValue(environmentProjects.projectsAtom, [
+        {
+          id: projectId,
+          environmentId,
+          title: "t3-coordinator",
+          workspaceRoot: "/test/coordinator",
+          repositoryIdentity: null,
+          defaultModelSelection: null,
+          createdAt: ready.createdAt,
+          updatedAt: ready.updatedAt,
+          scripts: [],
+        },
+      ]),
+    ],
+  });
+  stack.defer(() => registry.dispose());
+
+  await using _screen = await render(
+    <RegistryContext value={registry}>
+      <SharedTooltipProvider>
+        <div className="h-[680px] w-[1060px]">
+          <HarnessInboxPanel mode="panel" />
+        </div>
+      </SharedTooltipProvider>
+    </RegistryContext>,
+  );
+
+  await expect.element(page.getByRole("button", { name: /Check schema migration/ })).toBeVisible();
+  const box = page.getByRole("textbox", { name: "Message for Karina" });
+  await box.fill("Go ahead after backup");
+  await page.getByRole("button", { name: "Send to Karina" }).click();
+
+  expect(startTurnSpy).toHaveBeenCalledTimes(1);
+  const sentTarget = startTurnSpy.mock.calls[0]?.[1] as {
+    input: { message: { text: string } };
+  };
+  expect(sentTarget.input.message.text).toContain(`Thread key: ${qWorkerKey}`);
+  expect(useHarnessStore.getState().workerMetaByThreadKey[qWorkerKey]).toMatchObject({
+    decisionHandledForMessageId: "msg-q-1",
+    handoffStatus: "applying",
+  });
+  await expect
+    .element(page.getByRole("button", { name: /Check schema migration/ }))
+    .not.toBeInTheDocument();
 });

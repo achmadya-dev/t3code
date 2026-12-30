@@ -1,5 +1,9 @@
 /* oxlint-disable t3code/no-untranslated-copy -- custom agent harness UI */
-import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  parseScopedThreadKey,
+  scopedThreadKey,
+  scopeThreadRef,
+} from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
@@ -24,6 +28,7 @@ import { toastManager } from "../components/ui/toast";
 import { newMessageId, newThreadId, randomUUID } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import {
+  readEnvironmentServerConfigLoaded,
   readThreadShell,
   readThreadShells,
   useQuietThreadShell,
@@ -33,7 +38,7 @@ import {
   waitForThreadShell,
 } from "../state/entities";
 import { environmentServerConfigsAtom } from "../state/server";
-import { readEnvironmentScope } from "../state/session";
+import { readEnvironmentScope, readEnvironmentScopeDenied } from "../state/session";
 import { environmentThreadDetails, threadEnvironment } from "../state/threads";
 import { extractReferencedThreadIds, resolveCoordinatorChildKeys } from "./coordinatorGrouping";
 import { useHarnessStore } from "./harnessStore";
@@ -46,6 +51,8 @@ import type {
   HarnessInboxOption,
   HarnessInboxUrgency,
   HarnessWorkerCard,
+  HarnessWorkerDecisionOption,
+  HarnessWorkerMeta,
   HarnessWorkerPhase,
 } from "./types";
 
@@ -138,14 +145,140 @@ export interface HarnessInboxEnrichPayload {
   readonly relatedThreadKey?: string | null;
 }
 
+export const MANUAL_DECISION_LOCK_ID = "__manual__";
+
+export function decisionLockIdForMeta(
+  meta: Pick<HarnessWorkerMeta, "parsedFromMessageId"> | null | undefined,
+): string {
+  return meta?.parsedFromMessageId ?? MANUAL_DECISION_LOCK_ID;
+}
+
+export function isParsedDecisionActive(
+  parsedDecision: string | null,
+  meta:
+    | Pick<HarnessWorkerMeta, "parsedFromMessageId" | "decisionHandledForMessageId">
+    | null
+    | undefined,
+): boolean {
+  if (parsedDecision === null) return false;
+  return meta?.decisionHandledForMessageId !== decisionLockIdForMeta(meta);
+}
+
+export function buildHandoffNote(coordinatorAlias: string, summary: string): string {
+  const singleLine = summary.replace(/\s+/g, " ").trim();
+  if (!singleLine) return `Decision sent to ${coordinatorAlias} · applying…`;
+  const clipped = singleLine.length > 90 ? `${singleLine.slice(0, 87)}…` : singleLine;
+  return `Sent to ${coordinatorAlias}: ${clipped}`;
+}
+
+export type HarnessWorkerSyncStatus = "applying" | "running" | "needs-decision" | "done";
+
+export interface HarnessWorkerSyncPayload {
+  readonly threadKey?: string;
+  readonly threadId?: string;
+  readonly status?: HarnessWorkerSyncStatus;
+  readonly phase?: HarnessWorkerPhase;
+  readonly decision?: string | null;
+  readonly options?: readonly HarnessWorkerDecisionOption[];
+  readonly next?: string | null;
+}
+
 export interface ParsedWorkerStatusTags {
   readonly phase: HarnessWorkerPhase | null;
   readonly decision: string | null;
+  readonly options: readonly HarnessWorkerDecisionOption[];
   readonly nextStep: string | null;
 }
 
 const VALID_CATEGORIES = new Set<HarnessInboxCategory>(["decision", "todo", "review", "info"]);
 const VALID_URGENCIES = new Set<HarnessInboxUrgency>(["urgent", "today", "normal"]);
+const VALID_WORKER_SYNC_STATUSES = new Set<HarnessWorkerSyncStatus>([
+  "applying",
+  "running",
+  "needs-decision",
+  "done",
+]);
+
+function normalizeDecisionText(raw: string): string | null {
+  const trimmed = raw.trim();
+  return trimmed.length > 0 && !/^(none|n\/a|tidak ada|-)$/i.test(trimmed) ? trimmed : null;
+}
+
+function nextUnusedOptionKey(usedKeys: ReadonlySet<string>, preferredIdx: number): string {
+  const preferred = String.fromCharCode(97 + preferredIdx);
+  if (!usedKeys.has(preferred)) return preferred;
+  for (let code = 97; code <= 122; code += 1) {
+    const candidate = String.fromCharCode(code);
+    if (!usedKeys.has(candidate)) return candidate;
+  }
+  return String(preferredIdx + 1);
+}
+
+function parseDecisionOptionSegment(
+  segment: string,
+  idx: number,
+  usedKeys: Set<string>,
+): HarnessWorkerDecisionOption | null {
+  const trimmed = segment.trim();
+  if (!trimmed) return null;
+  const prefixMatch = trimmed.match(/^\(?([a-z])[).:]\s+(.+)$/i);
+  const label = (prefixMatch?.[2] ?? trimmed).trim();
+  if (!label) return null;
+  const candidateKey = prefixMatch?.[1]?.toLowerCase() ?? String.fromCharCode(97 + idx);
+  const key = usedKeys.has(candidateKey) ? nextUnusedOptionKey(usedKeys, idx) : candidateKey;
+  usedKeys.add(key);
+  return { key, label };
+}
+
+function parseDecisionOptionsLine(raw: string): readonly HarnessWorkerDecisionOption[] {
+  const trimmed = raw.trim();
+  if (!trimmed || /^(none|n\/a|tidak ada|-)$/i.test(trimmed)) return [];
+  const usedKeys = new Set<string>();
+  const results: HarnessWorkerDecisionOption[] = [];
+  const segments = trimmed
+    .split("|")
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .slice(0, 4);
+  for (let idx = 0; idx < segments.length; idx += 1) {
+    const segment = segments[idx];
+    if (!segment) continue;
+    const option = parseDecisionOptionSegment(segment, idx, usedKeys);
+    if (option) results.push(option);
+  }
+  return results;
+}
+
+function normalizeWorkerSyncOptions(
+  raw: unknown,
+): readonly HarnessWorkerDecisionOption[] | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null) return [];
+  if (typeof raw === "string") return parseDecisionOptionsLine(raw);
+  if (!Array.isArray(raw)) return undefined;
+  const usedKeys = new Set<string>();
+  const results: HarnessWorkerDecisionOption[] = [];
+  const entries = raw.slice(0, 4);
+  for (let idx = 0; idx < entries.length; idx += 1) {
+    const entry = entries[idx];
+    if (typeof entry === "string") {
+      const option = parseDecisionOptionSegment(entry, idx, usedKeys);
+      if (option) results.push(option);
+      continue;
+    }
+    if (!isRecord(entry) || typeof entry.label !== "string") continue;
+    const label = entry.label.trim();
+    if (!label) continue;
+    const rawKey =
+      typeof entry.key === "string" && entry.key.trim().length > 0
+        ? entry.key.trim().toLowerCase()
+        : String.fromCharCode(97 + idx);
+    const key = usedKeys.has(rawKey) ? nextUnusedOptionKey(usedKeys, idx) : rawKey;
+    usedKeys.add(key);
+    results.push({ key, label });
+  }
+  return results;
+}
 
 function normalizePhase(raw: string): HarnessWorkerPhase | null {
   switch (raw.toLowerCase()) {
@@ -252,21 +385,136 @@ export function parseHarnessInboxBlocks(text: string): readonly HarnessInboxEnri
   return results;
 }
 
+export function parseHarnessWorkerBlocks(text: string): readonly HarnessWorkerSyncPayload[] {
+  const results: HarnessWorkerSyncPayload[] = [];
+  const pattern = /```harness-worker\s*\n([\s\S]*?)```/gi;
+  let match: RegExpExecArray | null = pattern.exec(text);
+  while (match !== null) {
+    const rawJson = match[1]?.trim();
+    if (rawJson) {
+      try {
+        const parsed: unknown = JSON.parse(rawJson);
+        if (isRecord(parsed)) {
+          const threadKey =
+            typeof parsed.threadKey === "string" && parsed.threadKey.trim().length > 0
+              ? parsed.threadKey.trim()
+              : undefined;
+          const threadId =
+            typeof parsed.threadId === "string" && parsed.threadId.trim().length > 0
+              ? parsed.threadId.trim()
+              : undefined;
+          if (threadKey || threadId) {
+            const status =
+              typeof parsed.status === "string" &&
+              VALID_WORKER_SYNC_STATUSES.has(parsed.status as HarnessWorkerSyncStatus)
+                ? (parsed.status as HarnessWorkerSyncStatus)
+                : undefined;
+            const phase =
+              typeof parsed.phase === "string"
+                ? (normalizePhase(parsed.phase) ?? undefined)
+                : undefined;
+            const decision =
+              parsed.decision === null
+                ? null
+                : typeof parsed.decision === "string"
+                  ? normalizeDecisionText(parsed.decision)
+                  : undefined;
+            const options = normalizeWorkerSyncOptions(parsed.options);
+            const rawNext = parsed.next !== undefined ? parsed.next : parsed.nextStep;
+            const next =
+              rawNext === null
+                ? null
+                : typeof rawNext === "string"
+                  ? rawNext.trim() || null
+                  : undefined;
+
+            results.push({
+              ...(threadKey ? { threadKey } : {}),
+              ...(threadId ? { threadId } : {}),
+              ...(status ? { status } : {}),
+              ...(phase ? { phase } : {}),
+              ...(decision !== undefined ? { decision } : {}),
+              ...(options !== undefined ? { options } : {}),
+              ...(next !== undefined ? { next } : {}),
+            });
+          }
+        }
+      } catch {
+        // Ignore incomplete or invalid JSON blocks while streaming.
+      }
+    }
+    match = pattern.exec(text);
+  }
+  return results;
+}
+
 export function parseWorkerStatusTags(text: string): ParsedWorkerStatusTags {
   const phaseMatch = text.match(
     /^\s*PHASE:\s*(build|review|release|research|bikin|rilis|riset)\b/im,
   );
   const decisionMatch = text.match(/^\s*DECISION:[ \t]*(.*)$/im);
+  const optionsMatch = text.match(/^\s*OPTIONS:[ \t]*(.*)$/im);
   const nextMatch = text.match(/^\s*NEXT:[ \t]*(.*)$/im);
 
   const phase = phaseMatch?.[1] ? normalizePhase(phaseMatch[1]) : null;
-  const rawDecision = decisionMatch?.[1]?.trim() ?? "";
-  const decision =
-    rawDecision.length > 0 && !/^(none|n\/a|tidak ada|-)$/i.test(rawDecision) ? rawDecision : null;
+  const decision = normalizeDecisionText(decisionMatch?.[1] ?? "");
+  const options = parseDecisionOptionsLine(optionsMatch?.[1] ?? "");
   const rawNext = nextMatch?.[1]?.trim() ?? "";
   const nextStep = rawNext.length > 0 ? rawNext : null;
 
-  return { phase, decision, nextStep };
+  return { phase, decision, options, nextStep };
+}
+
+export function syncWorkerStatusTagsForMessage(
+  threadKey: string,
+  messageId: string,
+  text: string,
+  messageUpdatedAtMs?: number,
+): boolean {
+  const store = useHarnessStore.getState();
+  const current = store.workerMetaByThreadKey[threadKey];
+  if (current?.parsedFromMessageId === messageId) return false;
+
+  const parsed = parseWorkerStatusTags(text);
+  const hasPriorParsed = Boolean(current?.parsedFromMessageId);
+  const latestActionMs = Math.max(
+    current?.handoffAt ? Date.parse(current.handoffAt) : Number.NEGATIVE_INFINITY,
+    current?.lastUserActionAt ? Date.parse(current.lastUserActionAt) : Number.NEGATIVE_INFINITY,
+    current?.coordinatorSyncedAt
+      ? Date.parse(current.coordinatorSyncedAt)
+      : Number.NEGATIVE_INFINITY,
+  );
+  const supersededHistoricalFirstParse =
+    !hasPriorParsed &&
+    messageUpdatedAtMs !== undefined &&
+    Number.isFinite(latestActionMs) &&
+    latestActionMs >= messageUpdatedAtMs;
+
+  if (supersededHistoricalFirstParse) {
+    store.setWorkerMeta(threadKey, {
+      parsedFromMessageId: messageId,
+      parsedPhase: current?.parsedPhase ?? parsed.phase,
+      parsedOptions: current?.parsedOptions ?? (parsed.options.length > 0 ? parsed.options : null),
+      ...(current?.decisionHandledForMessageId === MANUAL_DECISION_LOCK_ID
+        ? { decisionHandledForMessageId: messageId }
+        : {}),
+    });
+    return true;
+  }
+
+  store.setWorkerMeta(threadKey, {
+    parsedPhase: parsed.phase,
+    parsedDecision: parsed.decision,
+    parsedOptions: parsed.options.length > 0 ? parsed.options : null,
+    parsedNextStep: parsed.nextStep,
+    parsedFromMessageId: messageId,
+    decisionHandledForMessageId: null,
+    handoffStatus: null,
+    handoffNote: null,
+    handoffAt: null,
+    handoffFromMessageId: null,
+  });
+  return true;
 }
 
 export function buildInboxEnrichPrompt(
@@ -458,9 +706,10 @@ export function buildWorkerSpawnBrief(input: {
       "- Verification & test results",
       "- Any decision waiting on the user",
       "",
-      "End your final reply with these exact 3 lines:",
+      "End your final reply with these exact status lines:",
       "PHASE: bikin | review | rilis | riset",
       "DECISION: <short question if waiting on user, otherwise empty>",
+      "OPTIONS: <optional: a) Option 1 | b) Option 2 | c) Option 3>",
       "NEXT: <1-line next step>",
     );
   }
@@ -616,6 +865,80 @@ export function buildConnectedInboxContextNote(
     }
   }
   return lines.join("\n");
+}
+
+export async function settleWorkerThread(
+  targetRef: ScopedThreadRef,
+  options?: { readonly silent?: boolean },
+): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }> {
+  if (readEnvironmentScopeDenied(targetRef.environmentId, AuthOrchestrationOperateScope)) {
+    const error = "This connection does not have permission to settle threads.";
+    if (!options?.silent) {
+      toastManager.add({ type: "error", title: error });
+    }
+    return { ok: false, error };
+  }
+  if (!readEnvironmentServerConfigLoaded(targetRef.environmentId)) {
+    return { ok: false, error: "Environment server config is not loaded yet." };
+  }
+  const result = await runAtomCommand(
+    appAtomRegistry,
+    threadEnvironment.settle,
+    {
+      environmentId: targetRef.environmentId,
+      input: { threadId: targetRef.threadId },
+    },
+    { reportFailure: false },
+  );
+  if (result._tag === "Failure") {
+    const failure = squashAtomCommandFailure(result);
+    const error =
+      failure instanceof Error
+        ? failure.message
+        : typeof failure === "string"
+          ? failure
+          : "Failed to settle worker thread.";
+    if (!options?.silent) {
+      toastManager.add({ type: "error", title: "Could not settle worker", description: error });
+    }
+    return { ok: false, error };
+  }
+  return { ok: true };
+}
+
+export async function stopWorkerThreadSession(
+  targetRef: ScopedThreadRef,
+): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }> {
+  if (!readEnvironmentScope(targetRef.environmentId, AuthOrchestrationOperateScope)) {
+    return {
+      ok: false,
+      error: "This connection does not have permission to stop worker sessions.",
+    };
+  }
+  const shell = readThreadShell(targetRef);
+  if (!shell || shell.runtime === null) {
+    return { ok: true };
+  }
+  const result = await runAtomCommand(
+    appAtomRegistry,
+    threadEnvironment.stopSession,
+    {
+      environmentId: targetRef.environmentId,
+      input: { threadId: targetRef.threadId },
+    },
+    { reportFailure: false },
+  );
+  if (result._tag === "Failure") {
+    const failure = squashAtomCommandFailure(result);
+    const error =
+      failure instanceof Error
+        ? failure.message
+        : typeof failure === "string"
+          ? failure
+          : "Failed to stop worker session.";
+    return { ok: false, error };
+  }
+  return { ok: true };
 }
 
 export async function sendMessageToThread(
@@ -918,6 +1241,7 @@ type PendingAssistantSyncState = {
 };
 
 const appliedInboxMessageKeys = new Set<string>();
+const appliedWorkerMessageKeys = new Set<string>();
 const pendingAssistantSyncByKey = new Map<string, PendingAssistantSyncState>();
 const syncedSnapshotByKey = new Map<
   string,
@@ -930,6 +1254,7 @@ const syncedSnapshotByKey = new Map<
 
 export function resetCoordinatorSyncState(): void {
   appliedInboxMessageKeys.clear();
+  appliedWorkerMessageKeys.clear();
   pendingAssistantSyncByKey.clear();
   syncedSnapshotByKey.clear();
 }
@@ -980,6 +1305,7 @@ export function applyAssistantItemsToCoordinatorState(
     ? visibleItems.findLastIndex((entry) => entry.item.id === latestSyncedId) + 1
     : 0;
   const shellsByThreadId = new Map<string, string>();
+  const shellByThreadKey = new Map<string, EnvironmentThreadShell>();
   const knownNonChildThreadIds = new Set<string>([coordinator.threadId]);
   for (const shell of availableShells) {
     if (shell.archivedAt !== null || shell.deletedAt !== null) {
@@ -992,6 +1318,7 @@ export function applyAssistantItemsToCoordinatorState(
       continue;
     }
     shellsByThreadId.set(shell.id, key);
+    shellByThreadKey.set(key, shell);
   }
 
   let newest: string | undefined;
@@ -1069,6 +1396,157 @@ export function applyAssistantItemsToCoordinatorState(
         }
       }
       appliedInboxMessageKeys.add(messageApplyKey);
+    }
+
+    if (!appliedWorkerMessageKeys.has(messageApplyKey)) {
+      const workerBlocks = parseHarnessWorkerBlocks(item.text);
+      if (workerBlocks.length > 0) {
+        const itemUpdatedMs = DateTime.toEpochMillis(item.updatedAt);
+        const itemUpdatedIso = DateTime.formatIso(item.updatedAt);
+        const seenWorkerKeysInMessage = new Set<string>();
+        for (const block of workerBlocks) {
+          let targetThreadKey: string | null = null;
+          let targetShell: EnvironmentThreadShell | null = null;
+          let targetRef: ScopedThreadRef | null = null;
+
+          if (block.threadKey) {
+            targetThreadKey = block.threadKey;
+            targetShell = shellByThreadKey.get(targetThreadKey) ?? null;
+            targetRef = targetShell
+              ? scopeThreadRef(targetShell.environmentId, targetShell.id)
+              : parseScopedThreadKey(targetThreadKey);
+          } else if (block.threadId) {
+            if (knownNonChildThreadIds.has(block.threadId)) continue;
+            const matchedKey = shellsByThreadId.get(block.threadId);
+            if (matchedKey) {
+              targetThreadKey = matchedKey;
+              targetShell = shellByThreadKey.get(matchedKey) ?? null;
+              targetRef = targetShell
+                ? scopeThreadRef(targetShell.environmentId, targetShell.id)
+                : null;
+            } else {
+              targetRef = scopeThreadRef(coordinator.environmentId, block.threadId as ThreadId);
+              targetThreadKey = scopedThreadKey(targetRef);
+            }
+          }
+
+          if (!targetThreadKey || targetThreadKey === coordinator.threadKey) continue;
+          if (targetShell === null && targetRef && knownNonChildThreadIds.has(targetRef.threadId)) {
+            continue;
+          }
+
+          store.registerCoordinatorChild(targetThreadKey);
+          const currentMeta = useHarnessStore.getState().workerMetaByThreadKey[targetThreadKey];
+          if (!seenWorkerKeysInMessage.has(targetThreadKey)) {
+            const alreadySynced =
+              currentMeta?.coordinatorSyncedMessageId === item.id ||
+              (currentMeta?.coordinatorSyncedAt != null &&
+                Date.parse(currentMeta.coordinatorSyncedAt) > itemUpdatedMs);
+            const newerHandoff =
+              currentMeta?.handoffAt != null && Date.parse(currentMeta.handoffAt) >= itemUpdatedMs;
+            const newerUserAction =
+              currentMeta?.lastUserActionAt != null &&
+              Date.parse(currentMeta.lastUserActionAt) >= itemUpdatedMs;
+            if (alreadySynced || newerHandoff || newerUserAction) continue;
+            seenWorkerKeysInMessage.add(targetThreadKey);
+          }
+
+          const patch: Partial<HarnessWorkerMeta> = {
+            coordinatorSyncedMessageId: item.id,
+            coordinatorSyncedAt: itemUpdatedIso,
+            ...(block.phase !== undefined ? { parsedPhase: block.phase } : {}),
+            ...(block.next !== undefined ? { parsedNextStep: block.next } : {}),
+          };
+
+          if (block.status === "applying") {
+            Object.assign(patch, {
+              handoffStatus: "applying" as const,
+              handoffNote:
+                block.next ??
+                currentMeta?.handoffNote ??
+                `Decision sent to ${coordinator.alias} · applying…`,
+              handoffAt: itemUpdatedIso,
+              handoffFromMessageId: currentMeta?.parsedFromMessageId ?? null,
+              decisionHandledForMessageId: decisionLockIdForMeta(currentMeta),
+              dropped: false,
+              ...(block.decision !== undefined ? { parsedDecision: block.decision } : {}),
+              ...(block.options !== undefined
+                ? { parsedOptions: block.options.length > 0 ? block.options : null }
+                : {}),
+            });
+          } else if (block.status === "running") {
+            Object.assign(patch, {
+              handoffStatus: null,
+              handoffNote: null,
+              handoffAt: null,
+              handoffFromMessageId: null,
+              decisionHandledForMessageId: decisionLockIdForMeta(currentMeta),
+              dropped: false,
+              parsedDecision: block.decision !== undefined ? block.decision : null,
+              parsedOptions:
+                block.options !== undefined
+                  ? block.options.length > 0
+                    ? block.options
+                    : null
+                  : null,
+            });
+          } else if (block.status === "needs-decision") {
+            Object.assign(patch, {
+              handoffStatus: null,
+              handoffNote: null,
+              handoffAt: null,
+              handoffFromMessageId: null,
+              decisionHandledForMessageId: null,
+              dropped: false,
+              ...(block.decision !== undefined ? { parsedDecision: block.decision } : {}),
+              ...(block.options !== undefined
+                ? { parsedOptions: block.options.length > 0 ? block.options : null }
+                : {}),
+            });
+          } else if (block.status === "done") {
+            Object.assign(patch, {
+              handoffStatus: null,
+              handoffNote: null,
+              handoffAt: null,
+              handoffFromMessageId: null,
+              decisionHandledForMessageId: decisionLockIdForMeta(currentMeta),
+              parsedDecision: block.decision !== undefined ? block.decision : null,
+              parsedOptions:
+                block.options !== undefined
+                  ? block.options.length > 0
+                    ? block.options
+                    : null
+                  : null,
+              dropped: false,
+            });
+          } else {
+            if (block.decision !== undefined) {
+              Object.assign(patch, {
+                parsedDecision: block.decision,
+                decisionHandledForMessageId:
+                  block.decision === null ? decisionLockIdForMeta(currentMeta) : null,
+              });
+            }
+            if (block.options !== undefined) {
+              Object.assign(patch, {
+                parsedOptions: block.options.length > 0 ? block.options : null,
+              });
+            }
+          }
+
+          store.setWorkerMeta(targetThreadKey, patch);
+
+          if (block.status === "done" && targetRef && targetShell) {
+            const isAlreadySettled =
+              targetShell.settledOverride === "settled" ||
+              (targetShell.settledAt !== null && targetShell.settledOverride !== "active");
+            if (!isAlreadySettled) {
+              void settleWorkerThread(targetRef, { silent: true });
+            }
+          }
+        }
+      }
+      appliedWorkerMessageKeys.add(messageApplyKey);
     }
 
     if (itemHasUnresolvedRef) {
@@ -1221,26 +1699,21 @@ function WorkerStatusWatcher({
   const shell = useQuietThreadShell(threadRef);
   const detailRef = shell && !shell.archivedAt && !shell.deletedAt ? threadRef : null;
   const visibleItems = useThreadVisibleTurnItems(detailRef);
-  const parsedFromMessageId = useHarnessStore(
-    (state) => state.workerMetaByThreadKey[threadKey]?.parsedFromMessageId,
-  );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- extracts PHASE / DECISION / NEXT tags from each active worker's latest completed reply into persisted harnessStore
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- extracts PHASE / DECISION / OPTIONS / NEXT tags from each active worker's latest completed reply into persisted harnessStore
   useEffect(() => {
     if (!detailRef || visibleItems.length === 0) return;
     const latest = visibleItems.findLast(
       (entry) => entry.item.type === "assistant_message" && !entry.item.streaming,
     )?.item;
     if (!latest || latest.type !== "assistant_message") return;
-    if (latest.id === parsedFromMessageId) return;
-    const parsed = parseWorkerStatusTags(latest.text);
-    useHarnessStore.getState().setWorkerMeta(threadKey, {
-      parsedPhase: parsed.phase,
-      parsedDecision: parsed.decision,
-      parsedNextStep: parsed.nextStep,
-      parsedFromMessageId: latest.id,
-    });
-  }, [detailRef, parsedFromMessageId, threadKey, visibleItems]);
+    syncWorkerStatusTagsForMessage(
+      threadKey,
+      latest.id,
+      latest.text,
+      DateTime.toEpochMillis(latest.updatedAt),
+    );
+  }, [detailRef, threadKey, visibleItems]);
 
   return null;
 }

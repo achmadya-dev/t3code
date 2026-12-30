@@ -26,8 +26,8 @@ import { environmentPresentations } from "../state/presentation";
 import { usePullRequestList } from "../state/pullRequests";
 import { serverEnvironment } from "../state/server";
 import { useUsage } from "../state/usage";
-import { parseWorkerStatusTags } from "./coordinatorBridge";
-import { useHarnessStore } from "./harnessStore";
+import { isParsedDecisionActive, parseWorkerStatusTags } from "./coordinatorBridge";
+import { DEFAULT_COORDINATOR, useHarnessStore } from "./harnessStore";
 import type {
   HarnessInboxItem,
   HarnessKanbanColumn,
@@ -117,6 +117,7 @@ export interface ClassifyWorkerInput {
   readonly hasActionableProposedPlan: boolean;
   readonly isSettled: boolean;
   readonly hasDecisionTag: boolean;
+  readonly isHandedToCoordinator?: boolean | undefined;
   readonly dropped?: boolean | undefined;
   readonly hasRun: boolean;
 }
@@ -128,7 +129,7 @@ export function classifyWorkerColumn(input: ClassifyWorkerInput): HarnessKanbanC
     (!input.isSettled &&
       (input.hasActionableProposedPlan ||
         input.hasDecisionTag ||
-        input.runtimeStatus === "waiting"))
+        (input.runtimeStatus === "waiting" && !input.isHandedToCoordinator)))
   ) {
     return "perlu-dijawab";
   }
@@ -139,7 +140,10 @@ export function classifyWorkerColumn(input: ClassifyWorkerInput): HarnessKanbanC
   ) {
     return "antre";
   }
-  if (input.runtimeStatus === "running") {
+  if (
+    input.runtimeStatus === "running" ||
+    (input.isHandedToCoordinator && !input.isSettled && input.runtimeStatus !== "failed")
+  ) {
     return "dikerjain";
   }
   if (input.dropped || input.isSettled || input.runtimeStatus === "completed") {
@@ -183,11 +187,13 @@ function statusLabelForColumn(
   hasPendingApprovals: boolean,
   hasPendingUserInput: boolean,
   isFailed: boolean,
+  isHandedToCoordinator: boolean,
 ): string {
   if (hasPendingApprovals) return "Needs approval";
   if (hasPendingUserInput) return "Needs reply";
   if (isFailed) return "Failed";
   if (column === "perlu-dijawab") return "Needs review";
+  if (isHandedToCoordinator) return "Applying";
   if (runtimeStatus === "running") return "Running";
   if (column === "antre") return "Queued";
   if (runtimeStatus === "interrupted" || runtimeStatus === "cancelled") return "Stopped";
@@ -210,6 +216,7 @@ export function useHarnessWorkers() {
     projectNameByKey.set(`${project.environmentId}:${project.id}`, project.title);
   }
 
+  const coordinatorAlias = coordinator?.alias ?? DEFAULT_COORDINATOR;
   const allCards: HarnessWorkerCard[] = [];
   for (const shell of shells) {
     if (shell.archivedAt !== null || shell.deletedAt !== null) continue;
@@ -235,7 +242,20 @@ export function useHarnessWorkers() {
     const noteParsed = meta?.note ? parseWorkerStatusTags(meta.note) : null;
     const parsedPhase = meta?.parsedPhase ?? noteParsed?.phase ?? null;
     const parsedDecision = meta?.parsedDecision ?? noteParsed?.decision ?? null;
+    const hasActiveDecision = isParsedDecisionActive(parsedDecision, meta);
+    const activeParsedDecision = hasActiveDecision ? parsedDecision : null;
+    const parsedOptions = meta?.parsedOptions ?? noteParsed?.options ?? [];
+    const decisionOptions = hasActiveDecision ? parsedOptions : [];
     const parsedNextStep = meta?.parsedNextStep ?? noteParsed?.nextStep ?? null;
+    const isHandedToCoordinator =
+      meta?.handoffStatus === "applying" &&
+      !isSettled &&
+      runtimeStatus !== "running" &&
+      !hasActiveDecision &&
+      !hasPendingApprovals &&
+      !hasPendingUserInput &&
+      !hasActionableProposedPlan &&
+      !isFailed;
 
     const column = classifyWorkerColumn({
       runtimeStatus,
@@ -243,7 +263,8 @@ export function useHarnessWorkers() {
       hasPendingUserInput,
       hasActionableProposedPlan,
       isSettled,
-      hasDecisionTag: Boolean(parsedDecision),
+      hasDecisionTag: hasActiveDecision,
+      isHandedToCoordinator,
       dropped: meta?.dropped,
       hasRun: shell.latestRun !== null,
     });
@@ -264,21 +285,23 @@ export function useHarnessWorkers() {
         ? "Open this thread to answer the pending question."
         : hasActionableProposedPlan
           ? "Plan is ready for review before execution."
-          : parsedDecision;
+          : activeParsedDecision;
 
     const nextStepLine = isFailed
       ? (shell.runtime?.lastError?.slice(0, 90) ?? "Latest run failed and needs attention.")
       : decisionPrompt
         ? decisionPrompt
-        : parsedNextStep
-          ? parsedNextStep
-          : runtimeStatus === "running"
-            ? "Work is currently running."
-            : meta?.dropped
-              ? "Stop requested"
-              : isSettled
-                ? "Completed and ready for review"
-                : "Idle and waiting for the next task";
+        : isHandedToCoordinator
+          ? meta?.handoffNote?.trim() || `Decision sent to ${coordinatorAlias} · applying…`
+          : parsedNextStep
+            ? parsedNextStep
+            : runtimeStatus === "running"
+              ? "Work is currently running."
+              : meta?.dropped
+                ? "Stop requested"
+                : isSettled
+                  ? "Completed and ready for review"
+                  : "Idle and waiting for the next task";
 
     const projectName = shell.projectId
       ? (projectNameByKey.get(`${shell.environmentId}:${shell.projectId}`) ?? "Project")
@@ -300,6 +323,7 @@ export function useHarnessWorkers() {
       isSettled,
       isFailed,
       isStale,
+      isHandedToCoordinator,
       hasParsedNextStep,
       hasPendingApprovals,
       hasPendingUserInput,
@@ -322,8 +346,10 @@ export function useHarnessWorkers() {
         hasPendingApprovals,
         hasPendingUserInput,
         isFailed,
+        isHandedToCoordinator,
       ),
       decisionPrompt,
+      decisionOptions,
       nextStepLine,
     });
   }
@@ -466,9 +492,10 @@ export function useUnifiedInbox(options: { readonly enabled: boolean }) {
       });
     }
     if (
-      card.hasPendingUserInput ||
-      card.hasActionableProposedPlan ||
-      (card.column === "perlu-dijawab" && !card.hasPendingApprovals)
+      !card.isHandedToCoordinator &&
+      (card.hasPendingUserInput ||
+        card.hasActionableProposedPlan ||
+        (card.column === "perlu-dijawab" && !card.hasPendingApprovals))
     ) {
       entries.push({
         key: `question:${card.threadKey}`,
@@ -491,7 +518,10 @@ export function useUnifiedInbox(options: { readonly enabled: boolean }) {
               },
             ]
           : [],
-        options: [],
+        options: card.decisionOptions.map((option) => ({
+          key: option.key,
+          label: option.label,
+        })),
         history: [{ at: card.updatedAt, text: "Waiting for your reply" }],
         createdAt: card.updatedAt,
         updatedAt: card.updatedAt,

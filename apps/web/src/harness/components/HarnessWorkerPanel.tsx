@@ -1,7 +1,9 @@
 /* oxlint-disable t3code/no-untranslated-copy -- custom agent harness UI */
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import * as DateTime from "effect/DateTime";
 import {
+  CheckIcon,
   ChevronDownIcon,
   ChevronUpIcon,
   ExternalLinkIcon,
@@ -23,10 +25,14 @@ import {
 import { Toggle, ToggleGroup } from "../../components/ui/toggle-group";
 import { useProjects, useQuietThreadShells, useThreadVisibleTurnItems } from "../../state/entities";
 import {
+  buildHandoffNote,
   buildWorkerQuickActionPrompt,
   buildWorkerReportToCoordinatorPrompt,
-  parseWorkerStatusTags,
+  decisionLockIdForMeta,
   sendMessageToCoordinator,
+  settleWorkerThread,
+  stopWorkerThreadSession,
+  syncWorkerStatusTagsForMessage,
   type WorkerQuickAction,
 } from "../coordinatorBridge";
 import { resolveCoordinatorChildKeys } from "../coordinatorGrouping";
@@ -39,7 +45,7 @@ import {
   WORKER_PHASE_LABELS,
 } from "../harnessData";
 import { DEFAULT_COORDINATOR, useHarnessStore } from "../harnessStore";
-import type { HarnessWorkerKind, HarnessWorkerPhase } from "../types";
+import type { HarnessWorkerDecisionOption, HarnessWorkerKind, HarnessWorkerPhase } from "../types";
 import { CopyValue, HarnessMessage, useMessageDraft } from "./HarnessMessage";
 
 export interface HarnessWorkerPanelProps {
@@ -113,21 +119,16 @@ export function HarnessWorkerPanel({
   const latest = items.findLast(
     (entry) => entry.item.type === "assistant_message" && !entry.item.streaming,
   )?.item;
-  const parsedFromMessageId = useHarnessStore(
-    (s) => s.workerMetaByThreadKey[key]?.parsedFromMessageId,
-  );
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- extracts PHASE / DECISION / NEXT tags from the inspected worker's latest completed reply into persisted harnessStore
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- extracts PHASE / DECISION / OPTIONS / NEXT tags from the inspected worker's latest completed reply into persisted harnessStore
   useEffect(() => {
     if (!visible || !card || !latest || latest.type !== "assistant_message") return;
-    if (latest.id === parsedFromMessageId) return;
-    const parsed = parseWorkerStatusTags(latest.text);
-    setMeta(key, {
-      parsedPhase: parsed.phase,
-      parsedDecision: parsed.decision,
-      parsedNextStep: parsed.nextStep,
-      parsedFromMessageId: latest.id,
-    });
-  }, [card, key, latest, parsedFromMessageId, setMeta, visible]);
+    syncWorkerStatusTagsForMessage(
+      key,
+      latest.id,
+      latest.text,
+      DateTime.toEpochMillis(latest.updatedAt),
+    );
+  }, [card, key, latest, visible]);
   const alias = coordinator?.alias ?? DEFAULT_COORDINATOR;
   const groupedChildKeys = resolveCoordinatorChildKeys({
     coordinator,
@@ -150,18 +151,83 @@ export function HarnessWorkerPanel({
     ? "critical"
     : card?.column === "perlu-dijawab"
       ? "attention"
-      : card?.column === "dikerjain"
-        ? "live"
-        : "ink";
+      : card?.isHandedToCoordinator
+        ? "info"
+        : card?.column === "dikerjain"
+          ? "live"
+          : "ink";
+
+  const applyOptimisticHandoff = (summary: string) => {
+    if (!card) return;
+    const currentMeta = useHarnessStore.getState().workerMetaByThreadKey[card.threadKey];
+    const now = new Date().toISOString();
+    setMeta(card.threadKey, {
+      decisionHandledForMessageId: decisionLockIdForMeta(currentMeta),
+      handoffStatus: "applying",
+      handoffNote: buildHandoffNote(alias, summary),
+      handoffAt: now,
+      handoffFromMessageId: currentMeta?.parsedFromMessageId ?? null,
+      lastUserActionAt: now,
+      dropped: false,
+    });
+  };
+
+  const clearDecisionMeta = (opts?: { readonly dropped?: boolean }) => {
+    if (!card) return;
+    const currentMeta = useHarnessStore.getState().workerMetaByThreadKey[card.threadKey];
+    const now = new Date().toISOString();
+    setMeta(card.threadKey, {
+      decisionHandledForMessageId: decisionLockIdForMeta(currentMeta),
+      handoffStatus: null,
+      handoffNote: null,
+      handoffAt: null,
+      handoffFromMessageId: null,
+      lastUserActionAt: now,
+      dropped: opts?.dropped ?? false,
+    });
+  };
 
   const send = async () => {
     if (!card || !message.value.trim() || sending) return;
+    const outgoing = message.value;
     setSending(true);
     try {
       const result = await sendMessageToCoordinator(
-        buildWorkerReportToCoordinatorPrompt(card, message.value),
+        buildWorkerReportToCoordinatorPrompt(card, outgoing),
       );
-      if (result.ok) message.setValue("");
+      if (result.ok) {
+        applyOptimisticHandoff(outgoing);
+        message.setValue("");
+      }
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const sendQuickOption = async (option: HarnessWorkerDecisionOption) => {
+    if (!card || sending || !coordinator || card.isCoordinator) return;
+    const summary = `${option.key}) ${option.label}`;
+    setSending(true);
+    try {
+      const result = await sendMessageToCoordinator(
+        buildWorkerQuickActionPrompt(card, "continue", summary),
+      );
+      if (result.ok) {
+        applyOptimisticHandoff(summary);
+        setConfirm(null);
+      }
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const resolveWorker = async () => {
+    if (!card || sending || card.isCoordinator) return;
+    setSending(true);
+    try {
+      clearDecisionMeta({ dropped: false });
+      setConfirm(null);
+      await settleWorkerThread(card.ref);
     } finally {
       setSending(false);
     }
@@ -173,14 +239,22 @@ export function HarnessWorkerPanel({
       setConfirm(action);
       return;
     }
+    const noteText = message.value;
     setSending(true);
     try {
       const result = await sendMessageToCoordinator(
-        buildWorkerQuickActionPrompt(card, action, message.value),
+        buildWorkerQuickActionPrompt(card, action, noteText),
       );
       if (result.ok) {
-        if (action === "drop" || action === "continue") {
-          setMeta(card.threadKey, { dropped: action === "drop" });
+        if (action === "continue") {
+          applyOptimisticHandoff(noteText.trim() || card.decisionPrompt || "Continue");
+        } else if (action === "done") {
+          clearDecisionMeta({ dropped: false });
+          await settleWorkerThread(card.ref);
+        } else if (action === "drop") {
+          clearDecisionMeta({ dropped: true });
+          await stopWorkerThreadSession(card.ref);
+          await settleWorkerThread(card.ref);
         }
         message.setValue("");
         setConfirm(null);
@@ -346,12 +420,63 @@ export function HarnessWorkerPanel({
                       className="harness-callout"
                       data-tone={card.isFailed ? "critical" : "attention"}
                     >
-                      <strong className="mb-1 block text-xs tracking-wide uppercase">
-                        {card.isFailed ? "Attention required" : "Decision requested"}
-                      </strong>
+                      <div className="mb-1 flex items-center justify-between gap-2">
+                        <strong className="block text-xs tracking-wide uppercase">
+                          {card.isFailed ? "Attention required" : "Decision requested"}
+                        </strong>
+                        {!card.isFailed && !card.isCoordinator ? (
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            disabled={sending}
+                            onClick={() => void resolveWorker()}
+                          >
+                            <CheckIcon />
+                            Resolve
+                          </Button>
+                        ) : null}
+                      </div>
                       <p className="text-sm leading-relaxed">
                         {card.decisionPrompt || card.nextStepLine}
                       </p>
+                      {!card.isFailed &&
+                      !card.isCoordinator &&
+                      coordinator &&
+                      card.decisionOptions.length > 0 ? (
+                        <div className="mt-2.5 flex flex-wrap gap-1.5">
+                          {card.decisionOptions.map((option) => (
+                            <Button
+                              key={option.key}
+                              variant="outline"
+                              size="xs"
+                              disabled={sending}
+                              onClick={() => void sendQuickOption(option)}
+                            >
+                              {option.key}) {option.label}
+                            </Button>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : card.isHandedToCoordinator ? (
+                    <div className="harness-callout" data-tone="info" role="status">
+                      <div className="mb-1 flex items-center justify-between gap-2">
+                        <strong className="block text-xs tracking-wide uppercase">
+                          Handed to {alias} · applying your decision
+                        </strong>
+                        {!card.isCoordinator ? (
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            disabled={sending}
+                            onClick={() => void resolveWorker()}
+                          >
+                            <CheckIcon />
+                            Mark done
+                          </Button>
+                        ) : null}
+                      </div>
+                      <p className="text-sm leading-relaxed">{card.nextStepLine}</p>
                     </div>
                   ) : null}
 

@@ -2,6 +2,9 @@
 :root {
   --harness-ink: var(--primary);
   --harness-live: var(--update);
+  --harness-info: var(--info-foreground);
+  --harness-info-soft: color-mix(in srgb, var(--info) 12%, var(--background));
+  --harness-info-edge: color-mix(in srgb, var(--info) 38%, var(--border));
   --harness-attention: var(--warning-foreground);
   --harness-critical: var(--error-foreground);
   --harness-surface: var(--card);
@@ -103,6 +106,9 @@
 }
 .harness-ui [data-tone="live"] {
   color: var(--harness-live);
+}
+.harness-ui [data-tone="info"] {
+  color: var(--harness-info);
 }
 .harness-ui [data-tone="attention"] {
   color: var(--harness-attention);
@@ -699,6 +705,10 @@
   background-color: var(--harness-active);
   border-radius: var(--harness-radius);
 }
+.harness-callout[data-tone="info"] {
+  background-color: var(--harness-info-soft);
+  border: 1px solid var(--harness-info-edge);
+}
 .harness-option {
   border: 1px solid var(--harness-line);
   padding: 0.75rem;
@@ -893,6 +903,11 @@
   color: var(--harness-live);
   background: var(--harness-live-soft);
   border-color: var(--harness-live-edge);
+}
+.harness-status-pill[data-tone="info"] {
+  color: var(--harness-info);
+  background: var(--harness-info-soft);
+  border-color: var(--harness-info-edge);
 }
 .harness-status-pill[data-tone="attention"] {
   color: var(--harness-attention);

@@ -1,6 +1,7 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
+import { decisionLockIdForMeta, isParsedDecisionActive } from "./coordinatorBridge";
 import {
   buildSummaryData,
   classifyWorkerColumn,
@@ -31,6 +32,7 @@ function makeWorker(overrides: Partial<HarnessWorkerCard> = {}): HarnessWorkerCa
     isSettled: false,
     isFailed: false,
     isStale: false,
+    isHandedToCoordinator: false,
     hasParsedNextStep: false,
     hasPendingApprovals: false,
     hasPendingUserInput: false,
@@ -49,6 +51,7 @@ function makeWorker(overrides: Partial<HarnessWorkerCard> = {}): HarnessWorkerCa
     phase: "bikin",
     statusLabel: "Running",
     decisionPrompt: null,
+    decisionOptions: [],
     nextStepLine: "Working",
     ...overrides,
   };
@@ -141,6 +144,92 @@ describe("classifyWorkerColumn", () => {
         hasRun: true,
       }),
     ).toBe("perlu-dijawab");
+  });
+
+  it("places handed-off workers in dikerjain until settled or a new decision arrives", () => {
+    expect(
+      classifyWorkerColumn({
+        runtimeStatus: "idle",
+        hasPendingApprovals: false,
+        hasPendingUserInput: false,
+        hasActionableProposedPlan: false,
+        isSettled: false,
+        hasDecisionTag: false,
+        isHandedToCoordinator: true,
+        hasRun: true,
+      }),
+    ).toBe("dikerjain");
+
+    expect(
+      classifyWorkerColumn({
+        runtimeStatus: "waiting",
+        hasPendingApprovals: false,
+        hasPendingUserInput: false,
+        hasActionableProposedPlan: false,
+        isSettled: false,
+        hasDecisionTag: false,
+        isHandedToCoordinator: true,
+        hasRun: true,
+      }),
+    ).toBe("dikerjain");
+
+    expect(
+      classifyWorkerColumn({
+        runtimeStatus: "completed",
+        hasPendingApprovals: false,
+        hasPendingUserInput: false,
+        hasActionableProposedPlan: false,
+        isSettled: true,
+        hasDecisionTag: false,
+        isHandedToCoordinator: true,
+        hasRun: true,
+      }),
+    ).toBe("selesai");
+
+    expect(
+      classifyWorkerColumn({
+        runtimeStatus: "idle",
+        hasPendingApprovals: false,
+        hasPendingUserInput: false,
+        hasActionableProposedPlan: false,
+        isSettled: false,
+        hasDecisionTag: true,
+        isHandedToCoordinator: true,
+        hasRun: true,
+      }),
+    ).toBe("perlu-dijawab");
+  });
+});
+
+describe("isParsedDecisionActive", () => {
+  it("tracks handled decision locks by message id or manual fallback", () => {
+    expect(decisionLockIdForMeta(undefined)).toBe("__manual__");
+    expect(decisionLockIdForMeta({ parsedFromMessageId: "msg-1" })).toBe("msg-1");
+    expect(isParsedDecisionActive(null, { parsedFromMessageId: "msg-1" })).toBe(false);
+    expect(
+      isParsedDecisionActive("Ship?", {
+        parsedFromMessageId: "msg-1",
+        decisionHandledForMessageId: null,
+      }),
+    ).toBe(true);
+    expect(
+      isParsedDecisionActive("Ship?", {
+        parsedFromMessageId: "msg-1",
+        decisionHandledForMessageId: "msg-1",
+      }),
+    ).toBe(false);
+    expect(
+      isParsedDecisionActive("Ship?", {
+        parsedFromMessageId: null,
+        decisionHandledForMessageId: "__manual__",
+      }),
+    ).toBe(false);
+    expect(
+      isParsedDecisionActive("Deploy now?", {
+        parsedFromMessageId: "msg-2",
+        decisionHandledForMessageId: "msg-1",
+      }),
+    ).toBe(true);
   });
 });
 

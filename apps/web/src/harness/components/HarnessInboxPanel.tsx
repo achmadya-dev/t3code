@@ -1,4 +1,5 @@
 /* oxlint-disable t3code/no-untranslated-copy -- custom agent harness UI */
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
@@ -52,8 +53,10 @@ import { useProjects, useQuietThreadShell, useThreadOutline } from "../../state/
 import { serverEnvironment } from "../../state/server";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import {
+  buildHandoffNote,
   buildInboxEnrichPrompt,
   buildInboxOptionPrompt,
+  decisionLockIdForMeta,
   mergeInboxSideChatToCoordinator,
   sendInboxMessageToCoordinator,
   sendMessageToCoordinator,
@@ -64,7 +67,7 @@ import {
   useHarnessSourceControlSummary,
   useUnifiedInbox,
 } from "../harnessData";
-import { useHarnessStore } from "../harnessStore";
+import { DEFAULT_COORDINATOR, useHarnessStore } from "../harnessStore";
 import type { HarnessInboxItem, HarnessInboxOption, UnifiedInboxEntry } from "../types";
 import { HarnessMessage, useMessageDraft } from "./HarnessMessage";
 
@@ -226,6 +229,22 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
     else toastManager.add({ type: "success", title: "Saved to Inbox" });
   };
 
+  const lockQuestionWorkerHandoff = (threadRef: ScopedThreadRef, summary: string) => {
+    const threadKey = scopedThreadKey(threadRef);
+    const store = useHarnessStore.getState();
+    const currentMeta = store.workerMetaByThreadKey[threadKey];
+    const now = new Date().toISOString();
+    store.setWorkerMeta(threadKey, {
+      decisionHandledForMessageId: decisionLockIdForMeta(currentMeta),
+      handoffStatus: "applying",
+      handoffNote: buildHandoffNote(coordinator?.alias ?? DEFAULT_COORDINATOR, summary),
+      handoffAt: now,
+      handoffFromMessageId: currentMeta?.parsedFromMessageId ?? null,
+      lastUserActionAt: now,
+      dropped: false,
+    });
+  };
+
   const choose = async (entry: UnifiedInboxEntry, option: HarnessInboxOption) => {
     if (
       busy ||
@@ -262,6 +281,19 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
           setShowDetail(false);
           toastManager.add({ type: "success", title: "Workflow answer submitted" });
         }
+      } else if (entry.source === "question" && entry.threadRef) {
+        const threadKey = scopedThreadKey(entry.threadRef);
+        const body = [
+          `[Inbox ${entry.id}] choose: ${option.key}: ${option.label}`,
+          `Item: ${entry.title}`,
+          `Thread key: ${threadKey}`,
+        ].join("\n");
+        const res = await sendMessageToCoordinator(body);
+        if (res.ok) {
+          lockQuestionWorkerHandoff(entry.threadRef, `${option.key}) ${option.label}`);
+          select(null);
+          setShowDetail(false);
+        }
       } else if (selectedItem) {
         const res = await sendInboxMessageToCoordinator(
           selectedItem,
@@ -295,11 +327,15 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
 
   const reply = async () => {
     if (!active || busy || !message.value.trim()) return;
+    const outgoing = message.value.trim();
+    const questionThreadRef = active.source === "question" ? (active.threadRef ?? null) : null;
+    const questionThreadKey = questionThreadRef ? scopedThreadKey(questionThreadRef) : null;
     setBusy(true);
     try {
       const body = [
-        `[Inbox ${active.id}] ${message.value.trim()}`,
+        `[Inbox ${active.id}] ${outgoing}`,
         `Item: ${active.title}`,
+        questionThreadKey ? `Thread key: ${questionThreadKey}` : "",
         active.links[0] ? `Link: ${active.links[0].url}` : "",
       ]
         .filter(Boolean)
@@ -308,12 +344,17 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
         ? await sendInboxMessageToCoordinator(selectedItem, body)
         : await sendMessageToCoordinator(body);
       if (result.ok) {
-        if (active.source === "custom")
+        if (active.source === "custom") {
           update(
             active.id,
             { lastSentAt: new Date().toISOString() },
-            `Message sent · ${message.value.trim().slice(0, 80)}`,
+            `Message sent · ${outgoing.slice(0, 80)}`,
           );
+        } else if (questionThreadRef) {
+          lockQuestionWorkerHandoff(questionThreadRef, outgoing);
+          select(null);
+          setShowDetail(false);
+        }
         message.setValue("");
       }
     } finally {

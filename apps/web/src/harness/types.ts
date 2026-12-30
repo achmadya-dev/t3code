@@ -97,6 +97,11 @@ export interface HarnessInboxItem {
   readonly projectName?: string;
 }
 
+export interface HarnessWorkerDecisionOption {
+  readonly key: string;
+  readonly label: string;
+}
+
 export interface HarnessWorkerMeta {
   readonly kind?: HarnessWorkerKind;
   readonly phase?: HarnessWorkerPhase;
@@ -104,8 +109,17 @@ export interface HarnessWorkerMeta {
   readonly dropped?: boolean;
   readonly parsedPhase?: HarnessWorkerPhase | null | undefined;
   readonly parsedDecision?: string | null | undefined;
+  readonly parsedOptions?: readonly HarnessWorkerDecisionOption[] | null | undefined;
   readonly parsedNextStep?: string | null | undefined;
   readonly parsedFromMessageId?: string | null | undefined;
+  readonly decisionHandledForMessageId?: string | null | undefined;
+  readonly handoffStatus?: "applying" | null | undefined;
+  readonly handoffNote?: string | null | undefined;
+  readonly handoffAt?: string | null | undefined;
+  readonly handoffFromMessageId?: string | null | undefined;
+  readonly lastUserActionAt?: string | null | undefined;
+  readonly coordinatorSyncedMessageId?: string | null | undefined;
+  readonly coordinatorSyncedAt?: string | null | undefined;
 }
 
 export interface HarnessSpawnWorkerDraft {
@@ -133,6 +147,7 @@ export interface HarnessWorkerCard {
   readonly isSettled: boolean;
   readonly isFailed: boolean;
   readonly isStale: boolean;
+  readonly isHandedToCoordinator: boolean;
   readonly hasParsedNextStep: boolean;
   readonly hasPendingApprovals: boolean;
   readonly hasPendingUserInput: boolean;
@@ -151,6 +166,7 @@ export interface HarnessWorkerCard {
   readonly phase: HarnessWorkerPhase;
   readonly statusLabel: string;
   readonly decisionPrompt: string | null;
+  readonly decisionOptions: readonly HarnessWorkerDecisionOption[];
   readonly nextStepLine: string;
 }
 

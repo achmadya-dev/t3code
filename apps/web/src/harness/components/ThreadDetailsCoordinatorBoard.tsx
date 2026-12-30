@@ -176,23 +176,29 @@ function ThreadDetailsCoordinatorBoardBody({
               const dotClass =
                 worker.column === "perlu-dijawab"
                   ? "bg-warning"
-                  : worker.column === "dikerjain"
-                    ? "bg-success"
-                    : worker.column === "antre"
-                      ? "bg-muted-foreground/60"
-                      : "bg-muted-foreground/35";
+                  : worker.isHandedToCoordinator
+                    ? "bg-info"
+                    : worker.column === "dikerjain"
+                      ? "bg-success"
+                      : worker.column === "antre"
+                        ? "bg-muted-foreground/60"
+                        : "bg-muted-foreground/35";
               const subtitle = worker.isFailed
                 ? `Failed · ${worker.nextStepLine}`
                 : worker.decisionPrompt
                   ? `${worker.projectName} · ${worker.decisionPrompt}`
-                  : worker.hasParsedNextStep
-                    ? `→ ${worker.nextStepLine}`
-                    : `${worker.projectName} · ${WORKER_PHASE_LABELS[worker.phase]}`;
+                  : worker.isHandedToCoordinator
+                    ? `${worker.statusLabel} · ${worker.nextStepLine}`
+                    : worker.hasParsedNextStep
+                      ? `→ ${worker.nextStepLine}`
+                      : `${worker.projectName} · ${WORKER_PHASE_LABELS[worker.phase]}`;
               const subtitleClass = worker.isFailed
                 ? "text-destructive"
                 : worker.decisionPrompt
                   ? "text-warning"
-                  : "text-muted-foreground";
+                  : worker.isHandedToCoordinator
+                    ? "text-info-foreground"
+                    : "text-muted-foreground";
 
               return (
                 <button

@@ -4,9 +4,13 @@ import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchem
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import * as Effect from "effect/Effect";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { createJSONStorage } from "zustand/middleware";
 
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { environmentServerConfigsAtom } from "../state/server";
+import { threadEnvironment } from "../state/threads";
 import { makeStreamingTimelineFixture, makeThreadFixture } from "../test-fixtures";
 import {
   applyAssistantItemsToCoordinatorState,
@@ -20,8 +24,10 @@ import {
   buildWorkerQuickActionPrompt,
   buildWorkerSpawnBrief,
   parseHarnessInboxBlocks,
+  parseHarnessWorkerBlocks,
   parseWorkerStatusTags,
   resetCoordinatorSyncState,
+  syncWorkerStatusTagsForMessage,
 } from "./coordinatorBridge";
 import { DEFAULT_COORDINATOR_SETTINGS, useHarnessStore } from "./harnessStore";
 import type { HarnessCoordinatorConfig, HarnessInboxItem } from "./types";
@@ -100,11 +106,13 @@ NEXT: Waiting on decision for PR #42
     expect(parseWorkerStatusTags(text)).toEqual({
       phase: "review",
       decision: "Merge PR #42 or wait for QA?",
+      options: [],
       nextStep: "Waiting on decision for PR #42",
     });
     expect(parseWorkerStatusTags("PHASE: build\nDECISION: none\nNEXT: run tests")).toEqual({
       phase: "bikin",
       decision: null,
+      options: [],
       nextStep: "run tests",
     });
   });
@@ -113,6 +121,7 @@ NEXT: Waiting on decision for PR #42
     expect(parseWorkerStatusTags("DECISION:\nNEXT: check again")).toEqual({
       phase: null,
       decision: null,
+      options: [],
       nextStep: "check again",
     });
     expect(
@@ -120,8 +129,94 @@ NEXT: Waiting on decision for PR #42
     ).toEqual({
       phase: "bikin",
       decision: null,
+      options: [],
       nextStep: "continue tests",
     });
+  });
+
+  it("parses OPTIONS with and without letter prefixes and caps at 4 options", () => {
+    expect(
+      parseWorkerStatusTags(
+        "PHASE: review\nDECISION: Next?\nOPTIONS: a) Merge PR | b) Wait QA | c) Revert | d) Split | e) Extra\nNEXT: awaiting",
+      ).options,
+    ).toEqual([
+      { key: "a", label: "Merge PR" },
+      { key: "b", label: "Wait QA" },
+      { key: "c", label: "Revert" },
+      { key: "d", label: "Split" },
+    ]);
+
+    expect(parseWorkerStatusTags("OPTIONS: Merge now | Keep local | Ask team").options).toEqual([
+      { key: "a", label: "Merge now" },
+      { key: "b", label: "Keep local" },
+      { key: "c", label: "Ask team" },
+    ]);
+
+    expect(parseWorkerStatusTags("OPTIONS: none").options).toEqual([]);
+    expect(parseWorkerStatusTags("OPTIONS: tidak ada").options).toEqual([]);
+  });
+});
+
+describe("parseHarnessWorkerBlocks", () => {
+  it("parses valid harness-worker blocks with threadKey, threadId, options, and null clears", () => {
+    const sample = `
+Updated status:
+\`\`\`harness-worker
+{
+  "threadKey": "local:worker-1",
+  "status": "needs-decision",
+  "phase": "review",
+  "decision": "Merge PR #10?",
+  "options": ["a) Merge", "b) Hold"],
+  "next": "Waiting for decision"
+}
+\`\`\`
+\`\`\`harness-worker
+{
+  "threadId": "worker-2",
+  "status": "done",
+  "decision": null,
+  "options": [],
+  "next": "Merged and closed"
+}
+\`\`\`
+\`\`\`harness-worker
+{ broken json
+\`\`\`
+\`\`\`harness-worker
+{ "status": "done", "next": "Missing thread ref" }
+\`\`\`
+\`\`\`harness-worker
+{ "threadKey": "local:worker-3", "status": "invalid-status", "options": "First | Second" }
+\`\`\`
+`;
+    expect(parseHarnessWorkerBlocks(sample)).toEqual([
+      {
+        threadKey: "local:worker-1",
+        status: "needs-decision",
+        phase: "review",
+        decision: "Merge PR #10?",
+        options: [
+          { key: "a", label: "Merge" },
+          { key: "b", label: "Hold" },
+        ],
+        next: "Waiting for decision",
+      },
+      {
+        threadId: "worker-2",
+        status: "done",
+        decision: null,
+        options: [],
+        next: "Merged and closed",
+      },
+      {
+        threadKey: "local:worker-3",
+        options: [
+          { key: "a", label: "First" },
+          { key: "b", label: "Second" },
+        ],
+      },
+    ]);
   });
 });
 
@@ -582,5 +677,182 @@ describe("applyAssistantItemsToCoordinatorState", () => {
         .getState()
         .inboxItems[1]?.history.filter((h) => h.text === "Enriched by Karina"),
     ).toHaveLength(1);
+  });
+
+  it("applies harness-worker blocks bidirectionally, stays idempotent after reload, preserves newer user actions, and settles on done", () => {
+    const workerId = ThreadId.make("worker-bidir");
+    const workerKey = scopedThreadKey(scopeThreadRef(envId, workerId));
+    const shells: EnvironmentThreadShell[] = [
+      makeThreadFixture({
+        environmentId: envId,
+        projectId: projId,
+        id: workerId,
+        title: "Bidirectional worker",
+      }),
+    ];
+
+    const settleSpy = vi
+      .spyOn(threadEnvironment.settle, "run")
+      .mockReturnValue(Effect.succeed(undefined as never));
+    const originalGet = appAtomRegistry.get.bind(appAtomRegistry);
+    const getSpy = vi.spyOn(appAtomRegistry, "get").mockImplementation((atom) => {
+      if (atom === environmentServerConfigsAtom) {
+        return new Map([[envId, {}]]) as never;
+      }
+      return originalGet(atom);
+    });
+
+    try {
+      // 1) needs-decision raises decision + options
+      const items1 = [
+        makeAssistantVisibleItem(
+          "coord-w-1",
+          `\`\`\`harness-worker
+{"threadKey":"${workerKey}","status":"needs-decision","decision":"Merge PR #9?","options":[{"key":"a","label":"Merge"},{"key":"b","label":"Wait"}],"next":"Need review"}
+\`\`\``,
+          "2026-06-01T00:02:00.000Z",
+        ),
+      ];
+      applyAssistantItemsToCoordinatorState(coordinator.threadKey, items1, coordinator, shells);
+      expect(useHarnessStore.getState().workerMetaByThreadKey[workerKey]).toMatchObject({
+        parsedDecision: "Merge PR #9?",
+        parsedOptions: [
+          { key: "a", label: "Merge" },
+          { key: "b", label: "Wait" },
+        ],
+        decisionHandledForMessageId: null,
+        handoffStatus: null,
+        parsedNextStep: "Need review",
+      });
+
+      // 2) User acts later than msg-2 -> older applying/done block must NOT overwrite user action
+      useHarnessStore.getState().setWorkerMeta(workerKey, {
+        decisionHandledForMessageId: "__manual__",
+        handoffStatus: "applying",
+        handoffNote: "Sent to Karina: a) Merge",
+        handoffAt: "2026-06-01T00:05:00.000Z",
+        lastUserActionAt: "2026-06-01T00:05:00.000Z",
+      });
+      const olderItem = [
+        makeAssistantVisibleItem(
+          "coord-w-old",
+          `\`\`\`harness-worker
+{"threadKey":"${workerKey}","status":"needs-decision","decision":"Stale question?","next":"Old"}
+\`\`\``,
+          "2026-06-01T00:04:00.000Z",
+        ),
+      ];
+      applyAssistantItemsToCoordinatorState(coordinator.threadKey, olderItem, coordinator, shells);
+      expect(useHarnessStore.getState().workerMetaByThreadKey[workerKey]?.handoffStatus).toBe(
+        "applying",
+      );
+      expect(useHarnessStore.getState().workerMetaByThreadKey[workerKey]?.parsedDecision).toBe(
+        "Merge PR #9?",
+      );
+
+      // 3) Newer applying -> running -> done
+      const itemsRunning = [
+        makeAssistantVisibleItem(
+          "coord-w-run",
+          `\`\`\`harness-worker
+{"threadId":"${workerId}","status":"running","next":"Rebasing branch"}
+\`\`\``,
+          "2026-06-01T00:06:00.000Z",
+        ),
+      ];
+      applyAssistantItemsToCoordinatorState(
+        coordinator.threadKey,
+        itemsRunning,
+        coordinator,
+        shells,
+      );
+      expect(useHarnessStore.getState().workerMetaByThreadKey[workerKey]).toMatchObject({
+        handoffStatus: null,
+        parsedDecision: null,
+        parsedOptions: null,
+        parsedNextStep: "Rebasing branch",
+      });
+
+      const itemsDone = [
+        makeAssistantVisibleItem(
+          "coord-w-done",
+          `\`\`\`harness-worker
+{"threadKey":"${workerKey}","status":"done","decision":null,"options":[],"next":"Merged cleanly"}
+\`\`\``,
+          "2026-06-01T00:07:00.000Z",
+        ),
+      ];
+      applyAssistantItemsToCoordinatorState(coordinator.threadKey, itemsDone, coordinator, shells);
+      expect(useHarnessStore.getState().workerMetaByThreadKey[workerKey]).toMatchObject({
+        handoffStatus: null,
+        parsedDecision: null,
+        parsedOptions: null,
+        parsedNextStep: "Merged cleanly",
+        coordinatorSyncedMessageId: "coord-w-done",
+      });
+      expect(settleSpy).toHaveBeenCalledTimes(1);
+
+      // 4) Reload resilience: reset in-memory caches and replay itemsDone -> must not re-settle
+      resetCoordinatorSyncState();
+      applyAssistantItemsToCoordinatorState(coordinator.threadKey, itemsDone, coordinator, shells);
+      expect(settleSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      settleSpy.mockRestore();
+      getSpy.mockRestore();
+    }
+  });
+
+  it("resets handoff and decision lock when a worker emits a new assistant message id", () => {
+    const workerKey = "local:worker-reset";
+    useHarnessStore.getState().setWorkerMeta(workerKey, {
+      parsedPhase: "review",
+      parsedDecision: "Old decision?",
+      parsedOptions: [{ key: "a", label: "Old" }],
+      parsedNextStep: "Old step",
+      parsedFromMessageId: "msg-1",
+      decisionHandledForMessageId: "msg-1",
+      handoffStatus: "applying",
+      handoffNote: "Sent to Karina: a) Old",
+      handoffAt: "2026-06-01T00:05:00.000Z",
+      handoffFromMessageId: "msg-1",
+    });
+
+    // Same message id must be a no-op and preserve the lock
+    expect(
+      syncWorkerStatusTagsForMessage(
+        workerKey,
+        "msg-1",
+        "PHASE: review\nDECISION: Old decision?\nOPTIONS: a) Old\nNEXT: Old step",
+        Date.parse("2026-06-01T00:04:00.000Z"),
+      ),
+    ).toBe(false);
+    expect(useHarnessStore.getState().workerMetaByThreadKey[workerKey]?.handoffStatus).toBe(
+      "applying",
+    );
+
+    // New message id resets handoff and lock and stores new options
+    expect(
+      syncWorkerStatusTagsForMessage(
+        workerKey,
+        "msg-2",
+        "PHASE: rilis\nDECISION: Deploy now?\nOPTIONS: Deploy | Hold\nNEXT: Waiting on deploy",
+        Date.parse("2026-06-01T00:06:00.000Z"),
+      ),
+    ).toBe(true);
+    expect(useHarnessStore.getState().workerMetaByThreadKey[workerKey]).toMatchObject({
+      parsedPhase: "rilis",
+      parsedDecision: "Deploy now?",
+      parsedOptions: [
+        { key: "a", label: "Deploy" },
+        { key: "b", label: "Hold" },
+      ],
+      parsedNextStep: "Waiting on deploy",
+      parsedFromMessageId: "msg-2",
+      decisionHandledForMessageId: null,
+      handoffStatus: null,
+      handoffNote: null,
+      handoffAt: null,
+      handoffFromMessageId: null,
+    });
   });
 });

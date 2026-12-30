@@ -315,6 +315,11 @@ export function HarnessKanbanPanel({ mode = "panel" }: HarnessKanbanPanelProps) 
                     >
                       <span className="flex items-center gap-2 text-xs text-muted-foreground">
                         <span className="min-w-0 flex-1 truncate">{card.projectName}</span>
+                        {card.isHandedToCoordinator ? (
+                          <span className="harness-status-pill shrink-0" data-tone="info">
+                            {card.statusLabel}
+                          </span>
+                        ) : null}
                         {card.isStale ? (
                           <span className="harness-count shrink-0" data-tone="attention">
                             Stale
@@ -338,11 +343,19 @@ export function HarnessKanbanPanel({ mode = "panel" }: HarnessKanbanPanelProps) 
                           {card.isFailed ? `Failed · ${card.nextStepLine}` : card.decisionPrompt}
                         </span>
                       )}
-                      {!card.decisionPrompt && !card.isFailed && card.hasParsedNextStep && (
-                        <span className="mt-2 line-clamp-2 text-xs text-muted-foreground">
-                          → {card.nextStepLine}
+                      {!card.decisionPrompt && !card.isFailed && card.isHandedToCoordinator && (
+                        <span className="mt-2 line-clamp-2 text-xs" data-tone="info">
+                          {card.nextStepLine}
                         </span>
                       )}
+                      {!card.decisionPrompt &&
+                        !card.isFailed &&
+                        !card.isHandedToCoordinator &&
+                        card.hasParsedNextStep && (
+                          <span className="mt-2 line-clamp-2 text-xs text-muted-foreground">
+                            → {card.nextStepLine}
+                          </span>
+                        )}
                       <span className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
                         <span>{WORKER_KIND_LABELS[card.kind]}</span>
                         {WORKER_KIND_LABELS[card.kind] !== WORKER_PHASE_LABELS[card.phase] && (
