@@ -262,7 +262,10 @@ import { Button } from "./ui/button";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 import { SidebarContent, SidebarGroup, SidebarTrigger, useSidebarMobile } from "./ui/sidebar";
 import { HarnessSidebarStrip } from "../harness/components/HarnessSidebarStrip";
-import { resolveCoordinatorChildKeys } from "../harness/coordinatorGrouping";
+import {
+  partitionCoordinatorSidebarThreads,
+  resolveCoordinatorChildKeys,
+} from "../harness/coordinatorGrouping";
 import { useHarnessStore } from "../harness/harnessStore";
 import {
   joinableGroups,
@@ -1562,50 +1565,29 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   });
 
   const coordinatorThreadKey = coordinator?.threadKey ?? null;
-  const candidateTopThreads = [...pinnedThreads, ...activeThreads];
-  const allCandidateThreads = [
-    ...candidateTopThreads,
-    ...workingThreads,
-    ...snoozedThreads,
-    ...settledThreads,
-  ];
-  const coordinatorThread = coordinatorThreadKey
-    ? (allCandidateThreads.find((t) => threadShellKey(t) === coordinatorThreadKey) ?? null)
-    : null;
-  const coordinatorChildThreads = coordinatorThread
-    ? candidateTopThreads.filter((t) => {
-        const k = threadShellKey(t);
-        return k !== coordinatorThreadKey && coordinatorChildKeySet.has(k);
-      })
-    : EMPTY_THREADS;
-  const groupedHiddenKeys = new Set(coordinatorChildThreads.map(threadShellKey));
-  const displayedPinnedThreads = coordinatorThread
-    ? pinnedThreads.filter((t) => {
-        const k = threadShellKey(t);
-        return k !== coordinatorThreadKey && !groupedHiddenKeys.has(k);
-      })
-    : pinnedThreads;
-  const displayedActiveThreads = coordinatorThread
-    ? activeThreads.filter((t) => {
-        const k = threadShellKey(t);
-        return k !== coordinatorThreadKey && !groupedHiddenKeys.has(k);
-      })
-    : activeThreads;
-  const displayedWorkingThreads = coordinatorThread
-    ? visibleWorkingThreads.filter((t) => threadShellKey(t) !== coordinatorThreadKey)
-    : visibleWorkingThreads;
-  const displayedWorkingCount = coordinatorThread
-    ? workingThreads.filter((t) => threadShellKey(t) !== coordinatorThreadKey).length
-    : workingThreads.length;
-  const displayedSnoozedThreads = coordinatorThread
-    ? visibleSnoozedThreads.filter((t) => threadShellKey(t) !== coordinatorThreadKey)
-    : visibleSnoozedThreads;
-  const displayedSnoozedCount = coordinatorThread
-    ? snoozedThreads.filter((t) => threadShellKey(t) !== coordinatorThreadKey).length
-    : snoozedThreads.length;
-  const displayedSettledThreads = coordinatorThread
-    ? renderedSettledThreads.filter((t) => threadShellKey(t) !== coordinatorThreadKey)
-    : renderedSettledThreads;
+  const {
+    coordinatorThread,
+    coordinatorChildThreads,
+    groupedHiddenKeys,
+    displayedPinnedThreads,
+    displayedActiveThreads,
+    displayedWorkingThreads,
+    displayedWorkingCount,
+    displayedSnoozedThreads,
+    displayedSnoozedCount,
+    displayedSettledThreads,
+  } = partitionCoordinatorSidebarThreads({
+    coordinatorThreadKey,
+    coordinatorChildKeySet,
+    pinnedThreads,
+    activeThreads,
+    workingThreads,
+    visibleWorkingThreads,
+    snoozedThreads,
+    visibleSnoozedThreads,
+    settledThreads,
+    renderedSettledThreads,
+  });
   const displayedProjectFolders =
     projectFolders === null || !coordinatorThread
       ? projectFolders
@@ -4589,7 +4571,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               marker="working-header"
                               className="mt-auto"
                               label={gt({ context: "sidebar section" })`Working`}
-                              count={workingThreads.length}
+                              count={displayedWorkingCount}
                               toggle={{
                                 expanded: workingShelfExpanded,
                                 onToggle: toggleWorkingShelf,
@@ -4602,7 +4584,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             <SidebarSectionHeader
                               key="snoozed-shelf-header"
                               marker="snoozed-header"
-                              className={cn(workingThreads.length === 0 && "mt-auto")}
+                              className={cn(displayedWorkingCount === 0 && "mt-auto")}
                               label={gt({ context: "sidebar section" })`Snoozed`}
                               count={snoozedThreads.length}
                               toggle={{
@@ -4618,7 +4600,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               key="settled-shelf-header"
                               marker="settled-header"
                               className={cn(
-                                workingThreads.length + snoozedThreads.length === 0 && "mt-auto",
+                                displayedWorkingCount + displayedSnoozedCount === 0 && "mt-auto",
                               )}
                               label={gt({ context: "sidebar section" })`Settled`}
                               count={settledCount}

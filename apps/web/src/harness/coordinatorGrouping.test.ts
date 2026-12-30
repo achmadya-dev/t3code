@@ -3,7 +3,11 @@ import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchem
 import { describe, expect, it } from "vite-plus/test";
 
 import { makeThreadFixture } from "../test-fixtures";
-import { extractReferencedThreadIds, resolveCoordinatorChildKeys } from "./coordinatorGrouping";
+import {
+  extractReferencedThreadIds,
+  partitionCoordinatorSidebarThreads,
+  resolveCoordinatorChildKeys,
+} from "./coordinatorGrouping";
 
 const envId = EnvironmentId.make("local");
 const projId = ProjectId.make("proj");
@@ -112,5 +116,129 @@ describe("coordinatorGrouping", () => {
 
     expect(keys.has(delegatedKey)).toBe(false);
     expect(keys.has(manualKey)).toBe(true);
+  });
+
+  it("groups working worker threads under the coordinator without duplicating them in displayedWorkingThreads or displayedWorkingCount", () => {
+    const coordThread = makeThreadFixture({
+      environmentId: envId,
+      projectId: projId,
+      id: coordId,
+      title: "Karina",
+    });
+    const pinnedWorker = makeThreadFixture({
+      environmentId: envId,
+      projectId: projId,
+      id: ThreadId.make("worker-pinned"),
+      title: "Pinned worker",
+      delegatedFrom: { environmentId: envId, threadId: coordId, title: "Karina" },
+    });
+    const workingWorker = makeThreadFixture({
+      environmentId: envId,
+      projectId: projId,
+      id: ThreadId.make("worker-running"),
+      title: "Running worker",
+      delegatedFrom: { environmentId: envId, threadId: coordId, title: "Karina" },
+    });
+    const unrelatedWorking = makeThreadFixture({
+      environmentId: envId,
+      projectId: projId,
+      id: ThreadId.make("unrelated-running"),
+      title: "Other running thread",
+    });
+    const childKeySet = new Set([
+      scopedThreadKey(scopeThreadRef(envId, pinnedWorker.id)),
+      scopedThreadKey(scopeThreadRef(envId, workingWorker.id)),
+    ]);
+
+    const result = partitionCoordinatorSidebarThreads({
+      coordinatorThreadKey: coordinator.threadKey,
+      coordinatorChildKeySet: childKeySet,
+      pinnedThreads: [coordThread, pinnedWorker],
+      activeThreads: [],
+      workingThreads: [workingWorker, unrelatedWorking],
+      visibleWorkingThreads: [workingWorker, unrelatedWorking],
+      snoozedThreads: [],
+      visibleSnoozedThreads: [],
+      settledThreads: [],
+      renderedSettledThreads: [],
+    });
+
+    expect(result.coordinatorThread).toBe(coordThread);
+    expect(result.coordinatorChildThreads.map((t) => t.id)).toEqual([
+      pinnedWorker.id,
+      workingWorker.id,
+    ]);
+    expect(
+      result.groupedHiddenKeys.has(scopedThreadKey(scopeThreadRef(envId, workingWorker.id))),
+    ).toBe(true);
+    expect(result.displayedPinnedThreads).toEqual([]);
+    expect(result.displayedWorkingThreads.map((t) => t.id)).toEqual([unrelatedWorking.id]);
+    expect(result.displayedWorkingCount).toBe(1);
+  });
+
+  it("excludes the coordinator itself from workingThreads and returns original lists when coordinator is absent", () => {
+    const coordThread = makeThreadFixture({
+      environmentId: envId,
+      projectId: projId,
+      id: coordId,
+      title: "Karina",
+    });
+    const workingWorker = makeThreadFixture({
+      environmentId: envId,
+      projectId: projId,
+      id: ThreadId.make("worker-running"),
+      title: "Running worker",
+      delegatedFrom: { environmentId: envId, threadId: coordId, title: "Karina" },
+    });
+    const hiddenWorkingWorker = makeThreadFixture({
+      environmentId: envId,
+      projectId: projId,
+      id: ThreadId.make("worker-running-hidden"),
+      title: "Hidden running worker",
+      delegatedFrom: { environmentId: envId, threadId: coordId, title: "Karina" },
+    });
+    const childKeySet = new Set([
+      scopedThreadKey(scopeThreadRef(envId, workingWorker.id)),
+      scopedThreadKey(scopeThreadRef(envId, hiddenWorkingWorker.id)),
+    ]);
+
+    const grouped = partitionCoordinatorSidebarThreads({
+      coordinatorThreadKey: coordinator.threadKey,
+      coordinatorChildKeySet: childKeySet,
+      pinnedThreads: [],
+      activeThreads: [],
+      workingThreads: [coordThread, workingWorker, hiddenWorkingWorker],
+      visibleWorkingThreads: [coordThread, workingWorker],
+      snoozedThreads: [],
+      visibleSnoozedThreads: [],
+      settledThreads: [],
+      renderedSettledThreads: [],
+    });
+
+    expect(grouped.coordinatorChildThreads.map((t) => t.id)).toEqual([
+      workingWorker.id,
+      hiddenWorkingWorker.id,
+    ]);
+    expect(grouped.displayedWorkingThreads).toEqual([]);
+    expect(grouped.displayedWorkingCount).toBe(0);
+
+    const workingList = [workingWorker];
+    const withoutCoord = partitionCoordinatorSidebarThreads({
+      coordinatorThreadKey: null,
+      coordinatorChildKeySet: childKeySet,
+      pinnedThreads: [],
+      activeThreads: [],
+      workingThreads: workingList,
+      visibleWorkingThreads: workingList,
+      snoozedThreads: [],
+      visibleSnoozedThreads: [],
+      settledThreads: [],
+      renderedSettledThreads: [],
+    });
+
+    expect(withoutCoord.coordinatorThread).toBeNull();
+    expect(withoutCoord.coordinatorChildThreads).toEqual([]);
+    expect(withoutCoord.displayedWorkingThreads).toBe(workingList);
+    expect(withoutCoord.displayedWorkingCount).toBe(1);
   });
 });

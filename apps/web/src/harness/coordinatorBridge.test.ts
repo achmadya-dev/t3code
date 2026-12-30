@@ -1,8 +1,15 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import { describe, expect, it } from "vite-plus/test";
+import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
+import * as DateTime from "effect/DateTime";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { createJSONStorage } from "zustand/middleware";
 
+import { makeStreamingTimelineFixture, makeThreadFixture } from "../test-fixtures";
 import {
+  applyAssistantItemsToCoordinatorState,
   buildConnectedInboxContextNote,
   buildCoordinatorPolicyInlineSummary,
   buildCoordinatorPolicySyncPrompt,
@@ -14,9 +21,10 @@ import {
   buildWorkerSpawnBrief,
   parseHarnessInboxBlocks,
   parseWorkerStatusTags,
+  resetCoordinatorSyncState,
 } from "./coordinatorBridge";
-import { DEFAULT_COORDINATOR_SETTINGS } from "./harnessStore";
-import type { HarnessInboxItem } from "./types";
+import { DEFAULT_COORDINATOR_SETTINGS, useHarnessStore } from "./harnessStore";
+import type { HarnessCoordinatorConfig, HarnessInboxItem } from "./types";
 
 describe("parseHarnessInboxBlocks", () => {
   it("parses valid fenced harness-inbox JSON block", () => {
@@ -297,5 +305,282 @@ describe("buildConnectedInboxContextNote", () => {
     expect(note).not.toContain("i-current");
     expect(note).not.toContain("i-done");
     expect(note.indexOf("i-enrich")).toBeLessThan(note.indexOf("i-synced"));
+  });
+});
+
+describe("applyAssistantItemsToCoordinatorState", () => {
+  const envId = EnvironmentId.make("local");
+  const projId = ProjectId.make("proj");
+  const coordId = ThreadId.make("coord-thread-1");
+  const coordRef = scopeThreadRef(envId, coordId);
+  const coordinator: HarnessCoordinatorConfig = {
+    ...coordRef,
+    threadKey: scopedThreadKey(coordRef),
+    alias: "Karina",
+  };
+
+  function makeAssistantVisibleItem(
+    id: string,
+    text: string,
+    updatedAtIso = "2026-06-01T00:01:00.000Z",
+  ): OrchestrationV2ProjectedTurnItem {
+    const fixture = makeStreamingTimelineFixture(text);
+    const template = fixture.visibleTurnItems.find(
+      (entry) => entry.item.type === "assistant_message",
+    )!;
+    return {
+      ...template,
+      sourceThreadId: coordId,
+      sourceItemId: id as typeof template.sourceItemId,
+      item: {
+        ...template.item,
+        id: id as typeof template.item.id,
+        type: "assistant_message",
+        text,
+        streaming: false,
+        updatedAt: DateTime.makeUnsafe(updatedAtIso),
+      } as typeof template.item,
+    };
+  }
+
+  const initialStorage = useHarnessStore.persist.getOptions().storage;
+
+  beforeEach(() => {
+    const entries = new Map<string, string>();
+    const memoryStorage: Storage = {
+      getItem: (key) => entries.get(key) ?? null,
+      setItem: (key, value) => {
+        entries.set(key, value);
+      },
+      removeItem: (key) => {
+        entries.delete(key);
+      },
+      clear: () => {
+        entries.clear();
+      },
+      key: (index) => [...entries.keys()][index] ?? null,
+      get length() {
+        return entries.size;
+      },
+    };
+    useHarnessStore.persist.setOptions({ storage: createJSONStorage(() => memoryStorage) });
+    resetCoordinatorSyncState();
+    useHarnessStore.setState(useHarnessStore.getInitialState(), true);
+  });
+
+  afterEach(() => {
+    useHarnessStore.persist.setOptions({ storage: initialStorage });
+  });
+
+  it("defers marking a message synced when a referenced thread shell is missing, then links and syncs once the shell appears", () => {
+    const workerId = ThreadId.make("worker-late-shell");
+    const items = [
+      makeAssistantVisibleItem("msg-1", `Launched worker [Fix](t3-thread://v2/local/${workerId}).`),
+    ];
+    let shells: EnvironmentThreadShell[] = [];
+
+    applyAssistantItemsToCoordinatorState(coordinator.threadKey, items, coordinator, shells);
+
+    expect(useHarnessStore.getState().coordinatorChildKeys).toEqual({});
+    expect(useHarnessStore.getState().lastSyncedAssistantMessageIds[coordinator.threadKey]).toBe(
+      undefined,
+    );
+
+    // Unrelated shell updates should not mark it synced or resolve it yet.
+    const unrelated = makeThreadFixture({
+      environmentId: envId,
+      projectId: projId,
+      id: ThreadId.make("unrelated-thread"),
+      title: "Unrelated",
+    });
+    shells = [unrelated];
+    applyAssistantItemsToCoordinatorState(coordinator.threadKey, items, coordinator, shells);
+
+    expect(useHarnessStore.getState().coordinatorChildKeys).toEqual({});
+    expect(useHarnessStore.getState().lastSyncedAssistantMessageIds[coordinator.threadKey]).toBe(
+      undefined,
+    );
+
+    // Once the referenced worker shell appears, retrying even with the same items ref links and syncs it.
+    const workerShell = makeThreadFixture({
+      environmentId: envId,
+      projectId: projId,
+      id: workerId,
+      title: "Late worker",
+    });
+    shells = [unrelated, workerShell];
+    applyAssistantItemsToCoordinatorState(coordinator.threadKey, items, coordinator, shells);
+
+    const workerKey = scopedThreadKey(scopeThreadRef(envId, workerId));
+    expect(useHarnessStore.getState().coordinatorChildKeys[workerKey]).toBe(true);
+    expect(useHarnessStore.getState().lastSyncedAssistantMessageIds[coordinator.threadKey]).toBe(
+      "msg-1",
+    );
+  });
+
+  it("marks messages without unresolved references as synced immediately", () => {
+    const existingWorkerId = ThreadId.make("worker-ready");
+    const archivedWorkerId = ThreadId.make("worker-archived");
+    const shells: EnvironmentThreadShell[] = [
+      makeThreadFixture({
+        environmentId: envId,
+        projectId: projId,
+        id: existingWorkerId,
+        title: "Ready worker",
+      }),
+      makeThreadFixture({
+        environmentId: envId,
+        projectId: projId,
+        id: archivedWorkerId,
+        title: "Archived worker",
+        archivedAt: "2026-06-01T00:00:00.000Z",
+      }),
+    ];
+
+    const items = [
+      makeAssistantVisibleItem(
+        "msg-plain",
+        `Done. [Ready](t3-thread://v2/local/${existingWorkerId}) [Self](t3-thread://v2/local/${coordId}) [Archived](t3-thread://v2/local/${archivedWorkerId})`,
+      ),
+    ];
+
+    applyAssistantItemsToCoordinatorState(coordinator.threadKey, items, coordinator, shells);
+
+    const existingWorkerKey = scopedThreadKey(scopeThreadRef(envId, existingWorkerId));
+    const archivedWorkerKey = scopedThreadKey(scopeThreadRef(envId, archivedWorkerId));
+    expect(useHarnessStore.getState().coordinatorChildKeys[existingWorkerKey]).toBe(true);
+    expect(useHarnessStore.getState().coordinatorChildKeys[archivedWorkerKey]).toBeUndefined();
+    expect(useHarnessStore.getState().lastSyncedAssistantMessageIds[coordinator.threadKey]).toBe(
+      "msg-plain",
+    );
+  });
+
+  it("applies harness-inbox enrichment only once when retrying unresolved messages and preserves user choices", () => {
+    const now = new Date("2026-06-01T00:00:00.000Z").toISOString();
+    useHarnessStore.setState({
+      inboxItems: [
+        {
+          id: "i1",
+          title: "Initial task",
+          ask: "Initial ask",
+          category: "todo",
+          urgency: "normal",
+          status: "open",
+          source: "Inbox",
+          context: "",
+          links: [],
+          options: [],
+          relatedThreadKey: null,
+          history: [{ at: now, text: "Added to Inbox" }],
+          createdAt: now,
+          updatedAt: now,
+          lastSentAt: null,
+        },
+        {
+          id: "i2",
+          title: "Second task",
+          ask: "Second ask",
+          category: "todo",
+          urgency: "normal",
+          status: "open",
+          source: "Inbox",
+          context: "",
+          links: [],
+          options: [],
+          relatedThreadKey: null,
+          history: [{ at: now, text: "Added to Inbox" }],
+          createdAt: now,
+          updatedAt: now,
+          lastSentAt: null,
+        },
+      ],
+    });
+
+    const lateWorkerId = ThreadId.make("worker-pending-1");
+    const readyWorkerId = ThreadId.make("worker-ready-2");
+    let shells: EnvironmentThreadShell[] = [
+      makeThreadFixture({
+        environmentId: envId,
+        projectId: projId,
+        id: readyWorkerId,
+        title: "Ready worker 2",
+      }),
+    ];
+
+    const items = [
+      makeAssistantVisibleItem(
+        "msg-1",
+        `Launched {"threadId":"${lateWorkerId}"}
+\`\`\`harness-inbox
+{"id":"i1","title":"Enriched 1","options":[{"key":"a","label":"Do A"}]}
+\`\`\``,
+        "2026-06-01T00:02:00.000Z",
+      ),
+      makeAssistantVisibleItem(
+        "msg-2",
+        `Checked [Ready 2](t3-thread://v2/local/${readyWorkerId})
+\`\`\`harness-inbox
+{"id":"i2","title":"Enriched 2","options":[{"key":"a","label":"Do B"}]}
+\`\`\``,
+        "2026-06-01T00:03:00.000Z",
+      ),
+    ];
+
+    applyAssistantItemsToCoordinatorState(coordinator.threadKey, items, coordinator, shells);
+
+    const readyKey = scopedThreadKey(scopeThreadRef(envId, readyWorkerId));
+    expect(useHarnessStore.getState().coordinatorChildKeys[readyKey]).toBe(true);
+    expect(useHarnessStore.getState().lastSyncedAssistantMessageIds[coordinator.threadKey]).toBe(
+      undefined,
+    );
+    expect(useHarnessStore.getState().inboxItems[0]?.title).toBe("Enriched 1");
+    expect(useHarnessStore.getState().inboxItems[1]?.title).toBe("Enriched 2");
+    expect(
+      useHarnessStore
+        .getState()
+        .inboxItems[0]?.history.filter((h) => h.text === "Enriched by Karina"),
+    ).toHaveLength(1);
+    expect(
+      useHarnessStore
+        .getState()
+        .inboxItems[1]?.history.filter((h) => h.text === "Enriched by Karina"),
+    ).toHaveLength(1);
+
+    // Simulate user picking an option on i1 before lateWorkerId shell appears.
+    useHarnessStore.getState().updateInboxItem("i1", {
+      chosenOptionKey: "a",
+      chosenOptionLabel: "Do A",
+      chosenAt: "2026-06-01T00:04:00.000Z",
+    });
+
+    // Also verify reload resilience (clearing in-memory sync caches) does not wipe user choice or duplicate history.
+    resetCoordinatorSyncState();
+    shells = [
+      ...shells,
+      makeThreadFixture({
+        environmentId: envId,
+        projectId: projId,
+        id: lateWorkerId,
+        title: "Late worker 1",
+      }),
+    ];
+    applyAssistantItemsToCoordinatorState(coordinator.threadKey, items, coordinator, shells);
+
+    const lateKey = scopedThreadKey(scopeThreadRef(envId, lateWorkerId));
+    expect(useHarnessStore.getState().coordinatorChildKeys[lateKey]).toBe(true);
+    expect(useHarnessStore.getState().lastSyncedAssistantMessageIds[coordinator.threadKey]).toBe(
+      "msg-2",
+    );
+    expect(useHarnessStore.getState().inboxItems[0]?.chosenOptionKey).toBe("a");
+    expect(
+      useHarnessStore
+        .getState()
+        .inboxItems[0]?.history.filter((h) => h.text === "Enriched by Karina"),
+    ).toHaveLength(1);
+    expect(
+      useHarnessStore
+        .getState()
+        .inboxItems[1]?.history.filter((h) => h.text === "Enriched by Karina"),
+    ).toHaveLength(1);
   });
 });

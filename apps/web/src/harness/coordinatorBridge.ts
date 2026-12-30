@@ -1,5 +1,6 @@
 /* oxlint-disable t3code/no-untranslated-copy -- custom agent harness UI */
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
@@ -908,78 +909,198 @@ const inFlightMergeKeys = new Set<string>();
 const failedMergeKeys = new Set<string>();
 const retryCooldownUntil = new Map<string, number>();
 
-function applyAssistantItemsToCoordinatorState(
+type PendingAssistantSyncState = {
+  coordinatorThreadKey: string;
+  lastSyncedId: string | undefined;
+  lastVisibleItems: ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
+  lastShells: ReadonlyArray<EnvironmentThreadShell>;
+  unresolvedIds: Set<string>;
+};
+
+const appliedInboxMessageKeys = new Set<string>();
+const pendingAssistantSyncByKey = new Map<string, PendingAssistantSyncState>();
+const syncedSnapshotByKey = new Map<
+  string,
+  {
+    coordinatorThreadKey: string;
+    lastSyncedId: string | undefined;
+    lastVisibleItems: ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
+  }
+>();
+
+export function resetCoordinatorSyncState(): void {
+  appliedInboxMessageKeys.clear();
+  pendingAssistantSyncByKey.clear();
+  syncedSnapshotByKey.clear();
+}
+
+export function applyAssistantItemsToCoordinatorState(
   syncKey: string,
   visibleItems: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
   coordinator: HarnessCoordinatorConfig,
+  shells?: ReadonlyArray<EnvironmentThreadShell>,
 ): void {
   if (visibleItems.length === 0) return;
   const store = useHarnessStore.getState();
   const latestSyncedId = store.lastSyncedAssistantMessageIds[syncKey];
+  const availableShells = shells ?? readThreadShells();
+
+  const pending = pendingAssistantSyncByKey.get(syncKey);
+  if (
+    pending &&
+    pending.coordinatorThreadKey === coordinator.threadKey &&
+    pending.lastSyncedId === latestSyncedId &&
+    pending.lastVisibleItems === visibleItems
+  ) {
+    if (pending.lastShells === availableShells) return;
+    let hasCandidateShell = false;
+    for (const shell of availableShells) {
+      if (pending.unresolvedIds.has(shell.id)) {
+        hasCandidateShell = true;
+        break;
+      }
+    }
+    if (!hasCandidateShell) {
+      pending.lastShells = availableShells;
+      return;
+    }
+  } else if (!pending) {
+    const syncedSnapshot = syncedSnapshotByKey.get(syncKey);
+    if (
+      syncedSnapshot &&
+      syncedSnapshot.coordinatorThreadKey === coordinator.threadKey &&
+      syncedSnapshot.lastSyncedId === latestSyncedId &&
+      syncedSnapshot.lastVisibleItems === visibleItems
+    ) {
+      return;
+    }
+  }
+
   const start = latestSyncedId
     ? visibleItems.findLastIndex((entry) => entry.item.id === latestSyncedId) + 1
     : 0;
-  let newest: string | undefined;
   const shellsByThreadId = new Map<string, string>();
-  for (const shell of readThreadShells()) {
-    if (shell.archivedAt !== null || shell.deletedAt !== null) continue;
+  const knownNonChildThreadIds = new Set<string>([coordinator.threadId]);
+  for (const shell of availableShells) {
+    if (shell.archivedAt !== null || shell.deletedAt !== null) {
+      knownNonChildThreadIds.add(shell.id);
+      continue;
+    }
     const key = scopedThreadKey(scopeThreadRef(shell.environmentId, shell.id));
-    if (key !== coordinator.threadKey) shellsByThreadId.set(shell.id, key);
+    if (key === coordinator.threadKey) {
+      knownNonChildThreadIds.add(shell.id);
+      continue;
+    }
+    shellsByThreadId.set(shell.id, key);
   }
+
+  let newest: string | undefined;
+  let blockedByUnresolved = false;
+  const unresolvedIds = new Set<string>();
+  const enrichedHistoryText = `Enriched by ${coordinator.alias}`;
 
   for (let i = start; i < visibleItems.length; i += 1) {
     const item = visibleItems[i]?.item;
     if (!item || item.type !== "assistant_message") continue;
     if (item.streaming) break;
-    newest = item.id;
 
+    let itemHasUnresolvedRef = false;
     for (const referencedId of extractReferencedThreadIds(item.text)) {
       const matchedKey = shellsByThreadId.get(referencedId);
-      if (matchedKey) store.registerCoordinatorChild(matchedKey);
-    }
-
-    const blocks = parseHarnessInboxBlocks(item.text);
-    if (blocks.length > 0) {
-      const currentItems = useHarnessStore.getState().inboxItems;
-      for (const patch of blocks) {
-        const exists = currentItems.some(
-          (candidate) =>
-            candidate.id === patch.id &&
-            candidate.status !== "done" &&
-            Date.parse(candidate.createdAt) <= DateTime.toEpochMillis(item.updatedAt),
-        );
-        if (!exists) continue;
-        if (patch.relatedThreadKey && patch.relatedThreadKey !== coordinator.threadKey) {
-          store.registerCoordinatorChild(patch.relatedThreadKey);
-        }
-        store.updateInboxItem(
-          patch.id,
-          {
-            status: "open",
-            ...(patch.title !== undefined ? { title: patch.title } : {}),
-            ...(patch.ask !== undefined ? { ask: patch.ask } : {}),
-            ...(patch.category !== undefined ? { category: patch.category } : {}),
-            ...(patch.urgency !== undefined ? { urgency: patch.urgency } : {}),
-            ...(patch.context !== undefined ? { context: patch.context } : {}),
-            ...(patch.links !== undefined ? { links: patch.links } : {}),
-            ...(patch.options !== undefined
-              ? {
-                  options: patch.options,
-                  chosenOptionKey: null,
-                  chosenOptionLabel: null,
-                  chosenAt: null,
-                }
-              : {}),
-            ...(patch.relatedThreadKey !== undefined
-              ? { relatedThreadKey: patch.relatedThreadKey }
-              : {}),
-          },
-          `Enriched by ${coordinator.alias}`,
-        );
+      if (matchedKey) {
+        store.registerCoordinatorChild(matchedKey);
+      } else if (!knownNonChildThreadIds.has(referencedId)) {
+        itemHasUnresolvedRef = true;
+        unresolvedIds.add(referencedId);
       }
     }
+
+    const messageApplyKey = `${syncKey}:${item.id}`;
+    if (!appliedInboxMessageKeys.has(messageApplyKey)) {
+      const blocks = parseHarnessInboxBlocks(item.text);
+      if (blocks.length > 0) {
+        const currentItems = useHarnessStore.getState().inboxItems;
+        const itemUpdatedMs = DateTime.toEpochMillis(item.updatedAt);
+        for (const patch of blocks) {
+          const candidate = currentItems.find(
+            (entry) =>
+              entry.id === patch.id &&
+              entry.status !== "done" &&
+              Date.parse(entry.createdAt) <= itemUpdatedMs,
+          );
+          if (!candidate) continue;
+          if (patch.relatedThreadKey && patch.relatedThreadKey !== coordinator.threadKey) {
+            store.registerCoordinatorChild(patch.relatedThreadKey);
+          }
+          const alreadyEnriched =
+            Date.parse(candidate.updatedAt) >= itemUpdatedMs &&
+            candidate.history.some(
+              (entry) =>
+                entry.text === enrichedHistoryText && Date.parse(entry.at) >= itemUpdatedMs,
+            );
+          const hasNewerChoice =
+            candidate.chosenAt != null && Date.parse(candidate.chosenAt) >= itemUpdatedMs;
+          if (alreadyEnriched || hasNewerChoice) continue;
+
+          store.updateInboxItem(
+            patch.id,
+            {
+              status: "open",
+              ...(patch.title !== undefined ? { title: patch.title } : {}),
+              ...(patch.ask !== undefined ? { ask: patch.ask } : {}),
+              ...(patch.category !== undefined ? { category: patch.category } : {}),
+              ...(patch.urgency !== undefined ? { urgency: patch.urgency } : {}),
+              ...(patch.context !== undefined ? { context: patch.context } : {}),
+              ...(patch.links !== undefined ? { links: patch.links } : {}),
+              ...(patch.options !== undefined
+                ? {
+                    options: patch.options,
+                    chosenOptionKey: null,
+                    chosenOptionLabel: null,
+                    chosenAt: null,
+                  }
+                : {}),
+              ...(patch.relatedThreadKey !== undefined
+                ? { relatedThreadKey: patch.relatedThreadKey }
+                : {}),
+            },
+            enrichedHistoryText,
+          );
+        }
+      }
+      appliedInboxMessageKeys.add(messageApplyKey);
+    }
+
+    if (itemHasUnresolvedRef) {
+      blockedByUnresolved = true;
+    } else if (!blockedByUnresolved) {
+      newest = item.id;
+    }
   }
-  if (newest) store.markAssistantMessageSynced(syncKey, newest);
+
+  let nextSyncedId = latestSyncedId;
+  if (newest && newest !== latestSyncedId) {
+    store.markAssistantMessageSynced(syncKey, newest);
+    nextSyncedId = newest;
+  }
+
+  if (unresolvedIds.size > 0) {
+    syncedSnapshotByKey.delete(syncKey);
+    pendingAssistantSyncByKey.set(syncKey, {
+      coordinatorThreadKey: coordinator.threadKey,
+      lastSyncedId: nextSyncedId,
+      lastVisibleItems: visibleItems,
+      lastShells: availableShells,
+      unresolvedIds,
+    });
+  } else {
+    pendingAssistantSyncByKey.delete(syncKey);
+    syncedSnapshotByKey.set(syncKey, {
+      coordinatorThreadKey: coordinator.threadKey,
+      lastSyncedId: nextSyncedId,
+      lastVisibleItems: visibleItems,
+    });
+  }
 }
 
 /**
@@ -987,7 +1108,7 @@ function applyAssistantItemsToCoordinatorState(
  * 1) Apply fenced ```harness-inbox``` enrichment payloads to local Inbox items.
  * 2) Auto-register threads launched/referenced by the coordinator for sidebar grouping.
  */
-export function useCoordinatorInboxSync(): void {
+export function useCoordinatorInboxSync(shells?: ReadonlyArray<EnvironmentThreadShell>): void {
   const coordinator = useHarnessStore((state) => state.coordinator);
 
   const coordinatorRef: ScopedThreadRef | null = coordinator
@@ -1003,19 +1124,21 @@ export function useCoordinatorInboxSync(): void {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs coordinator fenced harness-inbox blocks and launched thread links into persisted Zustand harnessStore
   useEffect(() => {
     if (!coordinator || !detailRef) return;
-    applyAssistantItemsToCoordinatorState(coordinator.threadKey, visibleItems, coordinator);
-  }, [coordinator, detailRef, visibleItems]);
+    applyAssistantItemsToCoordinatorState(coordinator.threadKey, visibleItems, coordinator, shells);
+  }, [coordinator, detailRef, shells, visibleItems]);
 }
 
 function InboxSideChatWatcher({
   item,
   coordinator,
+  shells,
   autoSync,
   coordinatorBusyOrQueued,
   pendingMergeSourceIds,
 }: {
   readonly item: HarnessInboxItem;
   readonly coordinator: HarnessCoordinatorConfig;
+  readonly shells: ReadonlyArray<EnvironmentThreadShell>;
   readonly autoSync: boolean;
   readonly coordinatorBusyOrQueued: boolean;
   readonly pendingMergeSourceIds: ReadonlySet<ThreadId>;
@@ -1035,8 +1158,8 @@ function InboxSideChatWatcher({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs Inbox side-chat enrichment blocks and referenced worker thread IDs into persisted Zustand harnessStore
   useEffect(() => {
     if (!detailRef) return;
-    applyAssistantItemsToCoordinatorState(syncKey, visibleItems, coordinator);
-  }, [coordinator, detailRef, syncKey, visibleItems]);
+    applyAssistantItemsToCoordinatorState(syncKey, visibleItems, coordinator, shells);
+  }, [coordinator, detailRef, shells, syncKey, visibleItems]);
 
   const latestMergeBackRun = sideChatOutline
     ? resolveLatestMergeBackRun(sideChatOutline.projection)
@@ -1125,14 +1248,14 @@ function WorkerStatusWatcher({
 const MAX_WATCHED_WORKERS = 12;
 
 export function CoordinatorInboxSyncHost() {
-  useCoordinatorInboxSync();
+  const shells = useQuietThreadShells();
+  useCoordinatorInboxSync(shells);
   const coordinator = useHarnessStore((state) => state.coordinator);
   const autoSync = useHarnessStore((state) => state.coordinatorSettings.autoSyncInboxSideChats);
   const autoGroupWorkers = useHarnessStore((state) => state.coordinatorSettings.autoGroupWorkers);
   const syncedChildKeys = useHarnessStore((state) => state.coordinatorChildKeys);
   const overrides = useHarnessStore((state) => state.coordinatorGroupOverrides);
   const inboxItems = useHarnessStore((state) => state.inboxItems);
-  const shells = useQuietThreadShells();
 
   const coordinatorRef: ScopedThreadRef | null = coordinator
     ? { environmentId: coordinator.environmentId, threadId: coordinator.threadId }
@@ -1227,6 +1350,7 @@ export function CoordinatorInboxSyncHost() {
         key: `${item.id}:${item.sideChatThreadId}`,
         item,
         coordinator,
+        shells,
         autoSync,
         coordinatorBusyOrQueued,
         pendingMergeSourceIds,
