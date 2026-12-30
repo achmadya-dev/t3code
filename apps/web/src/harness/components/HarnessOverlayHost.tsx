@@ -14,6 +14,7 @@ import { useHarnessStore } from "../harnessStore";
 import { HarnessCoordinatorPicker } from "./HarnessCoordinatorPicker";
 import { HarnessDialog } from "./HarnessDialog";
 import { HarnessGitGraphModal } from "./HarnessGitGraphModal";
+import { HarnessSpawnWorkerModal } from "./HarnessSpawnWorkerModal";
 import { HarnessWorkerPanel } from "./HarnessWorkerPanel";
 
 export function HarnessOverlayHost() {
@@ -22,6 +23,7 @@ export function HarnessOverlayHost() {
   const activeOverlay = useHarnessStore((s) => s.activeOverlay);
   const overlayThreadRef = useHarnessStore((s) => s.overlayThreadRef);
   const selectedWorkerSessionKey = useHarnessStore((s) => s.selectedWorkerSessionKey);
+  const spawnWorkerDraft = useHarnessStore((s) => s.spawnWorkerDraft);
   const picker = useHarnessStore((s) => s.coordinatorPicker);
   const draft = useHarnessStore((s) => s.coordinatorDraft);
   const coordinator = useHarnessStore((s) => s.coordinator);
@@ -130,6 +132,7 @@ export function HarnessOverlayHost() {
           initialTab={picker.initialTab}
         />
       ) : null}
+      {spawnWorkerDraft ? <HarnessSpawnWorkerModal draft={spawnWorkerDraft} /> : null}
     </>
   );
 }

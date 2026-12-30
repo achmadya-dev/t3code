@@ -1,4 +1,5 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -10,6 +11,7 @@ import {
   buildIssueDelegatePrompt,
   buildPrDelegatePrompt,
   buildWorkerQuickActionPrompt,
+  buildWorkerSpawnBrief,
   parseHarnessInboxBlocks,
   parseWorkerStatusTags,
 } from "./coordinatorBridge";
@@ -181,6 +183,10 @@ describe("prompt builders", () => {
         ...DEFAULT_COORDINATOR_SETTINGS,
         responseLanguage: "en",
         delegationMode: "plan-first",
+        defaultWorkerModelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5.4",
+        },
         customInstructions: "Always run tests before replying.",
       },
     });
@@ -189,7 +195,25 @@ describe("prompt builders", () => {
     expect(policyPrompt).toContain("Response language: English");
     expect(policyPrompt).toContain("Inbox delivery mode: Side chat (/btw, parallel)");
     expect(policyPrompt).toContain("Auto-sync Inbox side chats back to coordinator: On");
+    expect(policyPrompt).toContain("Default worker model: codex / gpt-5.4");
     expect(policyPrompt).toContain("Always run tests before replying.");
+
+    const brief = buildWorkerSpawnBrief({
+      projectName: "invoice-core",
+      workspaceRoot: "/repo/invoice-core",
+      coordinatorAlias: "Karina",
+      task: "Fix VAT rounding bug",
+      sourceLabel: "Issue org/invoice-core#12",
+      url: "https://example.com/12",
+      workspaceStrategy: "worktree",
+      settings: DEFAULT_COORDINATOR_SETTINGS,
+    });
+    expect(brief).toContain("invoice-core");
+    expect(brief).toContain("Fix VAT rounding bug");
+    expect(brief).toContain("Issue org/invoice-core#12");
+    expect(brief).toContain("https://example.com/12");
+    expect(brief).toContain("PUTUSAN");
+    expect(brief).toContain("PHASE: bikin | review | rilis | riset");
 
     expect(
       buildCoordinatorPolicyInlineSummary(8, {

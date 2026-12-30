@@ -9,7 +9,7 @@ import {
   GitBranchIcon,
   GitGraphIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import ChatMarkdown from "../../components/ChatMarkdown";
 import { Button } from "../../components/ui/button";
@@ -25,6 +25,7 @@ import { useProjects, useQuietThreadShells, useThreadVisibleTurnItems } from "..
 import {
   buildWorkerQuickActionPrompt,
   buildWorkerReportToCoordinatorPrompt,
+  parseWorkerStatusTags,
   sendMessageToCoordinator,
   type WorkerQuickAction,
 } from "../coordinatorBridge";
@@ -112,6 +113,21 @@ export function HarnessWorkerPanel({
   const latest = items.findLast(
     (entry) => entry.item.type === "assistant_message" && !entry.item.streaming,
   )?.item;
+  const parsedFromMessageId = useHarnessStore(
+    (s) => s.workerMetaByThreadKey[key]?.parsedFromMessageId,
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- extracts PHASE / DECISION / NEXT tags from the inspected worker's latest completed reply into persisted harnessStore
+  useEffect(() => {
+    if (!visible || !card || !latest || latest.type !== "assistant_message") return;
+    if (latest.id === parsedFromMessageId) return;
+    const parsed = parseWorkerStatusTags(latest.text);
+    setMeta(key, {
+      parsedPhase: parsed.phase,
+      parsedDecision: parsed.decision,
+      parsedNextStep: parsed.nextStep,
+      parsedFromMessageId: latest.id,
+    });
+  }, [card, key, latest, parsedFromMessageId, setMeta, visible]);
   const alias = coordinator?.alias ?? DEFAULT_COORDINATOR;
   const groupedChildKeys = resolveCoordinatorChildKeys({
     coordinator,

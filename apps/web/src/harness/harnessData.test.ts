@@ -30,6 +30,8 @@ function makeWorker(overrides: Partial<HarnessWorkerCard> = {}): HarnessWorkerCa
     isCoordinator: false,
     isSettled: false,
     isFailed: false,
+    isStale: false,
+    hasParsedNextStep: false,
     hasPendingApprovals: false,
     hasPendingUserInput: false,
     hasActionableProposedPlan: false,

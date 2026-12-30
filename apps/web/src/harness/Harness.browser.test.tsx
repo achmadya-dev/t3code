@@ -1,5 +1,6 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { RegistryContext } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -18,6 +19,7 @@ import { HarnessInboxPanel } from "./components/HarnessInboxPanel";
 import { HarnessKanbanPanel } from "./components/HarnessKanbanPanel";
 import { HarnessOverlayHost } from "./components/HarnessOverlayHost";
 import { HarnessSidebarStrip } from "./components/HarnessSidebarStrip";
+import { ThreadDetailsCoordinatorBoard } from "./components/ThreadDetailsCoordinatorBoard";
 import { useHarnessStore } from "./harnessStore";
 
 const environmentId = EnvironmentId.make("local");
@@ -378,4 +380,82 @@ it("shows clear chosen/sent state on selected Inbox options", async () => {
     .element(page.getByRole("button", { name: /Audit & push fork/ }))
     .toContainHTML("Sent");
   await expect.element(page.getByRole("region", { name: "Tasks" })).toBeVisible();
+});
+
+it("renders Coordinator board inside Details only when connected and opens Spawn worker modal", async () => {
+  using stack = prepare();
+  const staleUpdatedAt = "2020-01-01T00:00:00.000Z";
+  const runningWorker = makeThreadFixture({
+    environmentId,
+    projectId,
+    id: ThreadId.make("running-worker"),
+    title: "Migrate invoice API",
+    updatedAt: staleUpdatedAt as typeof ready.updatedAt,
+    runtime: {
+      status: "running",
+      activeRunId: null,
+      providerInstanceId: ProviderInstanceId.make("antigravity"),
+      providerName: "Antigravity",
+      lastError: null,
+      updatedAt: staleUpdatedAt as typeof ready.updatedAt,
+    },
+  });
+  const registry = AtomRegistry.make({
+    initialValues: [
+      Atom.initialValue(environmentThreadShells.quietThreadShellsAtom, [
+        worker,
+        runningWorker,
+        ready,
+      ]),
+      Atom.initialValue(environmentThreadShells.quietThreadShellAtom(ref), ready),
+      Atom.initialValue(environmentProjects.projectsAtom, [
+        {
+          id: projectId,
+          environmentId,
+          title: "t3-coordinator",
+          workspaceRoot: "/test/coordinator",
+          repositoryIdentity: null,
+          defaultModelSelection: null,
+          createdAt: ready.createdAt,
+          updatedAt: ready.updatedAt,
+          scripts: [],
+        },
+      ]),
+    ],
+  });
+  stack.defer(() => registry.dispose());
+
+  const tree = (
+    <RegistryContext value={registry}>
+      <SharedTooltipProvider>
+        <div className="w-72">
+          <ThreadDetailsCoordinatorBoard compact={false} activeThreadRef={ref} />
+        </div>
+        <HarnessOverlayHost />
+      </SharedTooltipProvider>
+    </RegistryContext>
+  );
+
+  await using screen = await render(tree);
+  expect(screen.container.querySelector("section")).toBeNull();
+
+  useHarnessStore.getState().setCoordinator(coordinator);
+  useHarnessStore
+    .getState()
+    .setWorkerMeta(scopedThreadKey(scopeThreadRef(environmentId, runningWorker.id)), {
+      parsedPhase: "review",
+      parsedNextStep: "Run integration tests",
+      parsedFromMessageId: "msg-1",
+    });
+  await screen.rerender(tree);
+  await expect.element(page.getByRole("button", { name: /Check billing/ })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: /Migrate invoice API/ })).toBeVisible();
+  await expect.element(page.getByText("→ Run integration tests")).toBeVisible();
+  await expect.element(page.getByText(/stale/i)).not.toBeInTheDocument();
+  await page.getByRole("button", { name: "Spawn worker" }).click();
+  await expect.element(page.getByRole("dialog", { name: "Spawn worker" })).toBeVisible();
+  await expect.element(page.getByRole("textbox", { name: "Title" })).toBeVisible();
+  await expect.element(page.getByRole("textbox", { name: "Task brief" })).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect.element(page.getByRole("dialog", { name: "Spawn worker" })).not.toBeInTheDocument();
 });

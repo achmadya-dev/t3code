@@ -5,6 +5,7 @@ import {
   CircleHelpIcon,
   Columns3Icon,
   PlayIcon,
+  PlusIcon,
   SearchIcon,
   Settings2Icon,
 } from "lucide-react";
@@ -64,15 +65,17 @@ export interface HarnessKanbanPanelProps {
 export function HarnessKanbanPanel({ mode = "panel" }: HarnessKanbanPanelProps) {
   const openSession = useHarnessStore((s) => s.openWorkerSession);
   const openCoordinatorPicker = useHarnessStore((s) => s.openCoordinatorPicker);
+  const openSpawnWorker = useHarnessStore((s) => s.openSpawnWorker);
   const initialProject = useHarnessStore((s) => s.kanbanProjectFilter);
   const setStoredProject = useHarnessStore((s) => s.setKanbanProjectFilter);
   const maxWorkers = useHarnessStore((s) => s.maxWorkers);
   const coordinatorSettings = useHarnessStore((s) => s.coordinatorSettings);
-  const { workers, nowMs } = useHarnessWorkers();
+  const { workers, nowMs, staleCount } = useHarnessWorkers();
   const [query, setQuery] = useState("");
   const [project, setProject] = useState(initialProject);
   const [column, setColumn] = useState<HarnessKanbanColumn | null>(null);
   const [showSettled, setShowSettled] = useState(coordinatorSettings.showSettledInKanban);
+  const [staleOnly, setStaleOnly] = useState(false);
   const activeWorkerCount = workers.filter((w) => !w.isSettled).length;
   const capacityTone =
     activeWorkerCount >= maxWorkers
@@ -87,6 +90,7 @@ export function HarnessKanbanPanel({ mode = "panel" }: HarnessKanbanPanelProps) 
   const cards = visibleWorkers
     .filter(
       (w) =>
+        (!staleOnly || w.isStale) &&
         (!project || w.projectName === project) &&
         (!q ||
           [w.title, w.projectName, w.branch, w.linkedPullRequestLabel].some((value) =>
@@ -114,6 +118,7 @@ export function HarnessKanbanPanel({ mode = "panel" }: HarnessKanbanPanelProps) 
     setQuery("");
     setProject("");
     setStoredProject("");
+    setStaleOnly(false);
     setColumn(null);
   };
 
@@ -135,6 +140,15 @@ export function HarnessKanbanPanel({ mode = "panel" }: HarnessKanbanPanelProps) 
             <span className="hidden text-xs text-muted-foreground sm:inline">
               {cards.length} {cards.length === 1 ? "worker" : "workers"}
             </span>
+            <Button
+              variant="outline"
+              size="xs"
+              aria-label="Spawn worker"
+              onClick={() => openSpawnWorker(project ? { projectName: project } : {})}
+            >
+              <PlusIcon />
+              Worker
+            </Button>
             <Button
               variant="ghost-muted"
               size="icon-xs"
@@ -158,6 +172,15 @@ export function HarnessKanbanPanel({ mode = "panel" }: HarnessKanbanPanelProps) 
             <span className="hidden text-xs text-muted-foreground sm:inline">
               {cards.length} {cards.length === 1 ? "worker" : "workers"}
             </span>
+            <Button
+              variant="outline"
+              size="xs"
+              aria-label="Spawn worker"
+              onClick={() => openSpawnWorker(project ? { projectName: project } : {})}
+            >
+              <PlusIcon />
+              Worker
+            </Button>
             <Button
               variant="ghost-muted"
               size="icon-xs"
@@ -206,6 +229,19 @@ export function HarnessKanbanPanel({ mode = "panel" }: HarnessKanbanPanelProps) 
             ))}
           </SelectPopup>
         </Select>
+        {staleCount > 0 ? (
+          <Button
+            variant={staleOnly ? "secondary" : "outline"}
+            size="sm"
+            aria-pressed={staleOnly}
+            onClick={() => {
+              setStaleOnly((v) => !v);
+              setColumn(null);
+            }}
+          >
+            Stale ({staleCount})
+          </Button>
+        ) : null}
         {settledCount > 0 ? (
           <Button
             variant={showSettled ? "secondary" : "outline"}
@@ -221,7 +257,7 @@ export function HarnessKanbanPanel({ mode = "panel" }: HarnessKanbanPanelProps) 
         ) : null}
       </div>
 
-      {cards.length === 0 && (q || project) ? (
+      {cards.length === 0 && (q || project || staleOnly) ? (
         <div className="harness-empty">
           <p>No matching workers.</p>
           <Button variant="outline" size="xs" onClick={reset}>
@@ -279,8 +315,7 @@ export function HarnessKanbanPanel({ mode = "panel" }: HarnessKanbanPanelProps) 
                     >
                       <span className="flex items-center gap-2 text-xs text-muted-foreground">
                         <span className="min-w-0 flex-1 truncate">{card.projectName}</span>
-                        {id !== "selesai" &&
-                        card.ageHours >= coordinatorSettings.staleWorkerHours ? (
+                        {card.isStale ? (
                           <span className="harness-count shrink-0" data-tone="attention">
                             Stale
                           </span>
@@ -301,6 +336,11 @@ export function HarnessKanbanPanel({ mode = "panel" }: HarnessKanbanPanelProps) 
                           data-tone={card.isFailed ? "critical" : "attention"}
                         >
                           {card.isFailed ? `Failed · ${card.nextStepLine}` : card.decisionPrompt}
+                        </span>
+                      )}
+                      {!card.decisionPrompt && !card.isFailed && card.hasParsedNextStep && (
+                        <span className="mt-2 line-clamp-2 text-xs text-muted-foreground">
+                          → {card.nextStepLine}
                         </span>
                       )}
                       <span className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">

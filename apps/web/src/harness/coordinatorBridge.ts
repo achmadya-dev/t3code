@@ -6,11 +6,14 @@ import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import {
   CommandId,
   type EnvironmentId,
+  type ProjectId,
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
 import { isWebUrl } from "@t3tools/shared/url";
 import * as DateTime from "effect/DateTime";
@@ -23,6 +26,7 @@ import {
   readThreadShell,
   readThreadShells,
   useQuietThreadShell,
+  useQuietThreadShells,
   useThreadOutline,
   useThreadVisibleTurnItems,
   waitForThreadShell,
@@ -30,7 +34,7 @@ import {
 import { environmentServerConfigsAtom } from "../state/server";
 import { readEnvironmentScope } from "../state/session";
 import { environmentThreadDetails, threadEnvironment } from "../state/threads";
-import { extractReferencedThreadIds } from "./coordinatorGrouping";
+import { extractReferencedThreadIds, resolveCoordinatorChildKeys } from "./coordinatorGrouping";
 import { useHarnessStore } from "./harnessStore";
 import type {
   HarnessCoordinatorConfig,
@@ -108,6 +112,11 @@ export function buildCoordinatorPolicySyncPrompt(input: {
     `- Auto-group worker threads: ${settings.autoGroupWorkers ? "On" : "Off"}`,
     `- Stale worker alert threshold: ${settings.staleWorkerHours}h`,
   ];
+  if (settings.defaultWorkerModelSelection) {
+    lines.push(
+      `- Default worker model: ${settings.defaultWorkerModelSelection.instanceId} / ${settings.defaultWorkerModelSelection.model}`,
+    );
+  }
   const custom = settings.customInstructions.trim();
   if (custom) {
     lines.push("", "Custom instructions:", custom);
@@ -387,6 +396,175 @@ export function buildWorkerQuickActionPrompt(
         .filter(Boolean)
         .join("\n");
   }
+}
+
+export function buildWorkerSpawnBrief(input: {
+  readonly projectName: string;
+  readonly workspaceRoot: string;
+  readonly coordinatorAlias: string;
+  readonly task: string;
+  readonly sourceLabel?: string;
+  readonly url?: string;
+  readonly workspaceStrategy: "worktree" | "project-root";
+  readonly settings: HarnessCoordinatorSettings;
+}): string {
+  const approvals: string[] = [];
+  if (input.settings.guardrails.requireApprovalGitPushPr) {
+    approvals.push("git push, creating/commenting/merging Pull Requests");
+  }
+  if (input.settings.guardrails.requireApprovalIssues) {
+    approvals.push("creating/commenting/closing GitHub Issues");
+  }
+  if (input.settings.guardrails.requireApprovalDeploy) {
+    approvals.push("deploy, release, publish, or production DB migration");
+  }
+  if (input.settings.guardrails.requireApprovalDestructive) {
+    approvals.push("deleting branches, worktrees, or important files");
+  }
+
+  const lines = [
+    `You are an independent Worker for project \`${input.projectName}\` (\`${input.workspaceRoot}\`).`,
+    `This task was spawned directly by the user via Coordinator ${input.coordinatorAlias}.`,
+    "",
+    "## Task",
+    input.task.trim(),
+  ];
+  if (input.sourceLabel || input.url) {
+    lines.push("");
+    if (input.sourceLabel) lines.push(`Source: ${input.sourceLabel}`);
+    if (input.url) lines.push(`Link: ${input.url}`);
+  }
+  lines.push(
+    "",
+    "## Rules",
+    input.workspaceStrategy === "worktree"
+      ? "1. Work in your isolated git worktree so the main branch stays clean."
+      : "1. Work carefully in the project root without touching unrelated files.",
+    "2. Read the repo, make local edits, and run local lint/typecheck/tests autonomously.",
+    approvals.length > 0
+      ? `3. Do NOT perform these actions without explicit user approval (PUTUSAN): ${approvals.join("; ")}.`
+      : "3. Report any risky external action before running it.",
+  );
+  if (input.settings.customInstructions.trim()) {
+    lines.push("", "## Coordinator Instructions", input.settings.customInstructions.trim());
+  }
+  if (input.settings.requireWorkerStatusTags) {
+    lines.push(
+      "",
+      "## Final Report Format",
+      "- Summary of changes & files touched",
+      "- Local branch / git status (pushed or not)",
+      "- Verification & test results",
+      "- Any decision waiting on the user",
+      "",
+      "End your final reply with these exact 3 lines:",
+      "PHASE: bikin | review | rilis | riset",
+      "DECISION: <short question if waiting on user, otherwise empty>",
+      "NEXT: <1-line next step>",
+    );
+  }
+  return lines.join("\n");
+}
+
+export async function launchWorkerThread(input: {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly projectName: string;
+  readonly workspaceRoot: string;
+  readonly title: string;
+  readonly brief: string;
+  readonly modelSelection: ModelSelection;
+  readonly workspaceStrategy: "worktree" | "project-root";
+  readonly inboxItemId?: string;
+}): Promise<
+  | { readonly ok: true; readonly threadRef: ScopedThreadRef; readonly threadKey: string }
+  | { readonly ok: false; readonly error: string }
+> {
+  if (!readEnvironmentScope(input.environmentId, AuthOrchestrationOperateScope)) {
+    const error = "This connection does not have permission to launch worker threads.";
+    toastManager.add({ type: "error", title: error });
+    return { ok: false, error };
+  }
+  const { coordinator, coordinatorSettings } = useHarnessStore.getState();
+  const coordinatorShell = coordinator
+    ? readThreadShell({
+        environmentId: coordinator.environmentId,
+        threadId: coordinator.threadId,
+      })
+    : null;
+  const runtimeMode: RuntimeMode = coordinatorShell?.runtimeMode ?? "auto-accept-edits";
+  const interactionMode: ProviderInteractionMode =
+    coordinatorSettings.delegationMode === "plan-first" ? "plan" : "default";
+  const threadId = newThreadId();
+  const createdAt = new Date().toISOString();
+  const title = input.title.trim().slice(0, 80) || "Worker task";
+  const result = await runAtomCommand(
+    appAtomRegistry,
+    threadEnvironment.startTurn,
+    {
+      environmentId: input.environmentId,
+      input: {
+        threadId,
+        message: {
+          messageId: newMessageId(),
+          role: "user",
+          text: input.brief.trim(),
+          attachments: [],
+        },
+        modelSelection: input.modelSelection,
+        titleSeed: title,
+        runtimeMode,
+        interactionMode,
+        bootstrap: {
+          createThread: {
+            projectId: input.projectId,
+            title,
+            modelSelection: input.modelSelection,
+            runtimeMode,
+            interactionMode,
+            branch: null,
+            worktreePath: null,
+            createdAt,
+          },
+          ...(input.workspaceStrategy === "worktree"
+            ? { prepareWorktree: { projectCwd: input.workspaceRoot, requireWorktree: true } }
+            : {}),
+          runSetupScript: true,
+        },
+        createdAt,
+      },
+    },
+    { reportFailure: false },
+  );
+  if (result._tag === "Failure") {
+    const failure = squashAtomCommandFailure(result);
+    const error =
+      failure instanceof Error
+        ? failure.message
+        : typeof failure === "string"
+          ? failure
+          : "Failed to launch worker thread.";
+    toastManager.add({ type: "error", title: "Could not spawn worker", description: error });
+    return { ok: false, error };
+  }
+  const threadRef = scopeThreadRef(input.environmentId, threadId);
+  const threadKey = scopedThreadKey(threadRef);
+  useHarnessStore.getState().registerCoordinatorChild(threadKey);
+  if (input.inboxItemId) {
+    useHarnessStore
+      .getState()
+      .updateInboxItem(
+        input.inboxItemId,
+        { relatedThreadKey: threadKey, lastSentAt: createdAt },
+        `Spawned worker (${input.modelSelection.model}) in ${input.projectName}`,
+      );
+  }
+  toastManager.add({
+    type: "success",
+    title: `Worker started in ${input.projectName}`,
+    description: `Model: ${input.modelSelection.model}`,
+  });
+  return { ok: true, threadRef, threadKey };
 }
 
 export function buildWorkerReportToCoordinatorPrompt(
@@ -910,11 +1088,51 @@ function InboxSideChatWatcher({
   return null;
 }
 
+function WorkerStatusWatcher({
+  threadRef,
+  threadKey,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly threadKey: string;
+}) {
+  const shell = useQuietThreadShell(threadRef);
+  const detailRef = shell && !shell.archivedAt && !shell.deletedAt ? threadRef : null;
+  const visibleItems = useThreadVisibleTurnItems(detailRef);
+  const parsedFromMessageId = useHarnessStore(
+    (state) => state.workerMetaByThreadKey[threadKey]?.parsedFromMessageId,
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- extracts PHASE / DECISION / NEXT tags from each active worker's latest completed reply into persisted harnessStore
+  useEffect(() => {
+    if (!detailRef || visibleItems.length === 0) return;
+    const latest = visibleItems.findLast(
+      (entry) => entry.item.type === "assistant_message" && !entry.item.streaming,
+    )?.item;
+    if (!latest || latest.type !== "assistant_message") return;
+    if (latest.id === parsedFromMessageId) return;
+    const parsed = parseWorkerStatusTags(latest.text);
+    useHarnessStore.getState().setWorkerMeta(threadKey, {
+      parsedPhase: parsed.phase,
+      parsedDecision: parsed.decision,
+      parsedNextStep: parsed.nextStep,
+      parsedFromMessageId: latest.id,
+    });
+  }, [detailRef, parsedFromMessageId, threadKey, visibleItems]);
+
+  return null;
+}
+
+const MAX_WATCHED_WORKERS = 12;
+
 export function CoordinatorInboxSyncHost() {
   useCoordinatorInboxSync();
   const coordinator = useHarnessStore((state) => state.coordinator);
   const autoSync = useHarnessStore((state) => state.coordinatorSettings.autoSyncInboxSideChats);
+  const autoGroupWorkers = useHarnessStore((state) => state.coordinatorSettings.autoGroupWorkers);
+  const syncedChildKeys = useHarnessStore((state) => state.coordinatorChildKeys);
+  const overrides = useHarnessStore((state) => state.coordinatorGroupOverrides);
   const inboxItems = useHarnessStore((state) => state.inboxItems);
+  const shells = useQuietThreadShells();
 
   const coordinatorRef: ScopedThreadRef | null = coordinator
     ? { environmentId: coordinator.environmentId, threadId: coordinator.threadId }
@@ -925,6 +1143,51 @@ export function CoordinatorInboxSyncHost() {
       ? coordinatorRef
       : null;
   const coordinatorOutline = useThreadOutline(coordinatorDetailRef);
+
+  const groupedChildKeys = resolveCoordinatorChildKeys({
+    coordinator,
+    threads: shells,
+    syncedChildKeys,
+    overrides,
+    autoGroup: autoGroupWorkers,
+  });
+  const watchedWorkers = coordinator
+    ? shells
+        .filter((shell) => {
+          if (
+            shell.archivedAt !== null ||
+            shell.deletedAt !== null ||
+            shell.lineage.sideChat === true
+          ) {
+            return false;
+          }
+          const isSettled =
+            shell.settledOverride === "settled" ||
+            (shell.settledAt !== null && shell.settledOverride !== "active");
+          if (isSettled) return false;
+          const ref = scopeThreadRef(shell.environmentId, shell.id);
+          return scopedThreadKey(ref) !== coordinator.threadKey;
+        })
+        .toSorted((left, right) => {
+          const leftGrouped = groupedChildKeys.has(
+            scopedThreadKey(scopeThreadRef(left.environmentId, left.id)),
+          )
+            ? 1
+            : 0;
+          const rightGrouped = groupedChildKeys.has(
+            scopedThreadKey(scopeThreadRef(right.environmentId, right.id)),
+          )
+            ? 1
+            : 0;
+          if (leftGrouped !== rightGrouped) return rightGrouped - leftGrouped;
+          return Date.parse(right.updatedAt) - Date.parse(left.updatedAt);
+        })
+        .slice(0, MAX_WATCHED_WORKERS)
+        .map((shell) => {
+          const threadRef = scopeThreadRef(shell.environmentId, shell.id);
+          return { threadRef, threadKey: scopedThreadKey(threadRef) };
+        })
+    : [];
 
   if (!coordinator || !coordinatorDetailRef) return null;
 
@@ -967,6 +1230,13 @@ export function CoordinatorInboxSyncHost() {
         autoSync,
         coordinatorBusyOrQueued,
         pendingMergeSourceIds,
+      }),
+    ),
+    ...watchedWorkers.map((worker) =>
+      createElement(WorkerStatusWatcher, {
+        key: `worker:${worker.threadKey}`,
+        threadRef: worker.threadRef,
+        threadKey: worker.threadKey,
       }),
     ),
   );

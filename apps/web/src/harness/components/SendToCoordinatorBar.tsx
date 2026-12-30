@@ -1,6 +1,6 @@
 /* oxlint-disable t3code/no-untranslated-copy -- custom agent harness UI */
 import { useNavigate } from "@tanstack/react-router";
-import { InboxIcon } from "lucide-react";
+import { InboxIcon, PlayIcon } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "../../components/ui/button";
@@ -37,6 +37,7 @@ export function SendToCoordinatorBar({ target }: { readonly target: SendToCoordi
   const coordinatorSettings = useHarnessStore((state) => state.coordinatorSettings);
   const maxWorkers = useHarnessStore((state) => state.maxWorkers);
   const addInboxItem = useHarnessStore((state) => state.addInboxItem);
+  const openSpawnWorker = useHarnessStore((state) => state.openSpawnWorker);
   const navigate = useNavigate();
 
   const [sending, setSending] = useState(false);
@@ -116,6 +117,35 @@ export function SendToCoordinatorBar({ target }: { readonly target: SendToCoordi
             </Button>
           </>
         )}
+        <Button
+          variant="outline"
+          size="xs"
+          onClick={() => {
+            const title =
+              target.kind === "issue"
+                ? `Issue #${target.key}: ${target.title}`
+                : `PR #${target.number}: ${target.title}`;
+            const brief =
+              target.kind === "issue"
+                ? `Resolve issue ${targetLabel}: ${target.title}`
+                : `Review and address PR ${targetLabel}: ${target.title}${
+                    target.headBranch ? ` (branch ${target.headBranch})` : ""
+                  }`;
+            openSpawnWorker({
+              title,
+              brief,
+              projectName:
+                target.kind === "issue"
+                  ? (target.projectTitle ?? target.repository ?? "")
+                  : (target.repository.split("/").at(-1) ?? target.repository),
+              sourceLabel: `${target.kind === "pull-request" ? "PR" : "Issue"} ${targetLabel}`,
+              ...(target.url ? { url: target.url } : {}),
+            });
+          }}
+        >
+          <PlayIcon />
+          Spawn worker
+        </Button>
         <Button variant="ghost" size="xs" onClick={handleAddToInbox}>
           <InboxIcon />
           Save to Inbox

@@ -1,5 +1,6 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { PullRequestListEntry } from "@t3tools/contracts/pullRequest";
 import type { DraftId } from "../composerDraftStore";
 
@@ -29,6 +30,7 @@ export interface HarnessCoordinatorSettings {
   readonly showSettledInKanban: boolean;
   readonly staleWorkerHours: number;
   readonly requireWorkerStatusTags: boolean;
+  readonly defaultWorkerModelSelection: ModelSelection | null;
   readonly guardrails: HarnessCoordinatorGuardrails;
   readonly customInstructions: string;
 }
@@ -100,6 +102,19 @@ export interface HarnessWorkerMeta {
   readonly phase?: HarnessWorkerPhase;
   readonly note?: string;
   readonly dropped?: boolean;
+  readonly parsedPhase?: HarnessWorkerPhase | null | undefined;
+  readonly parsedDecision?: string | null | undefined;
+  readonly parsedNextStep?: string | null | undefined;
+  readonly parsedFromMessageId?: string | null | undefined;
+}
+
+export interface HarnessSpawnWorkerDraft {
+  readonly title?: string;
+  readonly brief?: string;
+  readonly projectName?: string;
+  readonly inboxItemId?: string;
+  readonly sourceLabel?: string;
+  readonly url?: string;
 }
 
 export interface HarnessWorkerCard {
@@ -117,6 +132,8 @@ export interface HarnessWorkerCard {
   readonly isCoordinator: boolean;
   readonly isSettled: boolean;
   readonly isFailed: boolean;
+  readonly isStale: boolean;
+  readonly hasParsedNextStep: boolean;
   readonly hasPendingApprovals: boolean;
   readonly hasPendingUserInput: boolean;
   readonly hasActionableProposedPlan: boolean;

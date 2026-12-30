@@ -203,6 +203,7 @@ export function useHarnessWorkers() {
   const coordinator = useHarnessStore((state) => state.coordinator);
   const workerMetaByThreadKey = useHarnessStore((state) => state.workerMetaByThreadKey);
   const maxWorkers = useHarnessStore((state) => state.maxWorkers);
+  const staleWorkerHours = useHarnessStore((state) => state.coordinatorSettings.staleWorkerHours);
 
   const projectNameByKey = new Map<string, string>();
   for (const project of projects) {
@@ -231,7 +232,10 @@ export function useHarnessWorkers() {
     const hasPendingUserInput =
       shell.hasPendingUserInput || pendingSubagentRequest === "user_input";
     const hasActionableProposedPlan = shell.hasActionableProposedPlan;
-    const parsed = meta?.note ? parseWorkerStatusTags(meta.note) : null;
+    const noteParsed = meta?.note ? parseWorkerStatusTags(meta.note) : null;
+    const parsedPhase = meta?.parsedPhase ?? noteParsed?.phase ?? null;
+    const parsedDecision = meta?.parsedDecision ?? noteParsed?.decision ?? null;
+    const parsedNextStep = meta?.parsedNextStep ?? noteParsed?.nextStep ?? null;
 
     const column = classifyWorkerColumn({
       runtimeStatus,
@@ -239,23 +243,20 @@ export function useHarnessWorkers() {
       hasPendingUserInput,
       hasActionableProposedPlan,
       isSettled,
-      hasDecisionTag: Boolean(parsed?.decision),
+      hasDecisionTag: Boolean(parsedDecision),
       dropped: meta?.dropped,
       hasRun: shell.latestRun !== null,
     });
 
-    const { kind, phase } = inferWorkerKindAndPhase(
-      shell.title,
-      shell.branch,
-      meta,
-      parsed?.phase ?? null,
-    );
+    const { kind, phase } = inferWorkerKindAndPhase(shell.title, shell.branch, meta, parsedPhase);
 
     const linkedPr = shell.linkedPullRequest ?? shell.branchPullRequest ?? shell.pullRequests[0];
     const linkedPullRequestLabel = linkedPr ? `#${linkedPr.number}` : null;
     const linkedPullRequestUrl = linkedPr?.url ?? null;
     const updatedMs = Date.parse(shell.updatedAt);
     const ageHours = Number.isFinite(updatedMs) ? Math.max(0, (nowMs - updatedMs) / 3600000) : 0;
+    const isStale = !isSettled && column !== "selesai" && ageHours >= staleWorkerHours;
+    const hasParsedNextStep = Boolean(parsedNextStep);
 
     const decisionPrompt = hasPendingApprovals
       ? "Approve or reject the pending request in this thread."
@@ -263,14 +264,14 @@ export function useHarnessWorkers() {
         ? "Open this thread to answer the pending question."
         : hasActionableProposedPlan
           ? "Plan is ready for review before execution."
-          : (parsed?.decision ?? null);
+          : parsedDecision;
 
     const nextStepLine = isFailed
       ? (shell.runtime?.lastError?.slice(0, 90) ?? "Latest run failed and needs attention.")
       : decisionPrompt
         ? decisionPrompt
-        : parsed?.nextStep
-          ? parsed.nextStep
+        : parsedNextStep
+          ? parsedNextStep
           : runtimeStatus === "running"
             ? "Work is currently running."
             : meta?.dropped
@@ -298,6 +299,8 @@ export function useHarnessWorkers() {
       isCoordinator,
       isSettled,
       isFailed,
+      isStale,
+      hasParsedNextStep,
       hasPendingApprovals,
       hasPendingUserInput,
       hasActionableProposedPlan,
@@ -344,6 +347,8 @@ export function useHarnessWorkers() {
     columnCounts[worker.column] += 1;
   }
 
+  const staleCount = workers.filter((worker) => worker.isStale).length;
+
   return {
     nowMs,
     coordinatorCard,
@@ -352,6 +357,7 @@ export function useHarnessWorkers() {
     activeCount: activeWorkers.length,
     runningCount: columnCounts.dikerjain,
     waitingCount: columnCounts["perlu-dijawab"],
+    staleCount,
     approvalCount,
     questionCount,
     maxWorkers,
@@ -602,6 +608,10 @@ export function useHarnessSourceControlSummary(options: { readonly enabled: bool
     }
   }
   const staleThresholdMs = 30 * 24 * 3600 * 1000;
+  const stalePrCount = reviewPrs.filter((pr) => {
+    const updated = Date.parse(pr.updatedAt);
+    return Number.isFinite(updated) && nowMs - updated > staleThresholdMs;
+  }).length;
   const staleIssueCount = openIssues.filter((issue) => {
     const updated = Date.parse(issue.updatedAt);
     return Number.isFinite(updated) && nowMs - updated > staleThresholdMs;
@@ -616,6 +626,7 @@ export function useHarnessSourceControlSummary(options: { readonly enabled: bool
   return {
     reviewPrs,
     reviewPrCount: reviewPrs.length,
+    stalePrCount,
     openIssues,
     openIssueCount: openIssues.length,
     staleIssueCount,

@@ -1,4 +1,5 @@
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
@@ -18,6 +19,7 @@ import type {
   HarnessInboxOption,
   HarnessInboxUrgency,
   HarnessOverlayKind,
+  HarnessSpawnWorkerDraft,
   HarnessWorkerMeta,
 } from "./types";
 
@@ -34,6 +36,7 @@ export const DEFAULT_COORDINATOR_SETTINGS: HarnessCoordinatorSettings = {
   showSettledInKanban: false,
   staleWorkerHours: 24,
   requireWorkerStatusTags: true,
+  defaultWorkerModelSelection: null,
   guardrails: {
     requireApprovalGitPushPr: true,
     requireApprovalIssues: true,
@@ -55,6 +58,20 @@ const VALID_DELEGATION_MODES = new Set<CoordinatorDelegationMode>([
   "research-only",
 ]);
 const VALID_INBOX_DISPATCH_MODES = new Set<CoordinatorInboxDispatchMode>(["side-chat", "main"]);
+
+function normalizeModelSelection(value: unknown): ModelSelection | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const candidate = value as Partial<ModelSelection>;
+  if (
+    typeof candidate.instanceId === "string" &&
+    candidate.instanceId.trim().length > 0 &&
+    typeof candidate.model === "string" &&
+    candidate.model.trim().length > 0
+  ) {
+    return value as ModelSelection;
+  }
+  return null;
+}
 
 export function normalizeCoordinatorSettings(
   partial?: Partial<HarnessCoordinatorSettings> | null,
@@ -104,6 +121,7 @@ export function normalizeCoordinatorSettings(
       typeof partial?.requireWorkerStatusTags === "boolean"
         ? partial.requireWorkerStatusTags
         : DEFAULT_COORDINATOR_SETTINGS.requireWorkerStatusTags,
+    defaultWorkerModelSelection: normalizeModelSelection(partial?.defaultWorkerModelSelection),
     guardrails: {
       requireApprovalGitPushPr:
         typeof rawGuardrails?.requireApprovalGitPushPr === "boolean"
@@ -168,6 +186,9 @@ export interface HarnessStoreState {
   kanbanProjectFilter: string;
   selectedWorkerSessionKey: string | null;
   selectedInboxKey: string | null;
+  spawnWorkerDraft: HarnessSpawnWorkerDraft | null;
+  openSpawnWorker: (draft?: HarnessSpawnWorkerDraft) => void;
+  closeSpawnWorker: () => void;
   inboxItems: HarnessInboxItem[];
   nextInboxSeq: number;
   workerMetaByThreadKey: Record<string, HarnessWorkerMeta>;
@@ -268,6 +289,9 @@ export const useHarnessStore = create<HarnessStoreState>()(
       kanbanProjectFilter: "",
       selectedWorkerSessionKey: null,
       selectedInboxKey: null,
+      spawnWorkerDraft: null,
+      openSpawnWorker: (draft) => set({ spawnWorkerDraft: draft ?? {} }),
+      closeSpawnWorker: () => set({ spawnWorkerDraft: null }),
       inboxItems: [],
       nextInboxSeq: 1,
       workerMetaByThreadKey: {},

@@ -27,6 +27,7 @@ import {
   type ThreadDetailsUsageInput,
 } from "./ThreadDetailsUsage";
 import { ThreadDetailsTasks } from "./ThreadDetailsTasks";
+import { ThreadDetailsCoordinatorBoard } from "../../harness/components/ThreadDetailsCoordinatorBoard";
 import type { TaskListPlan } from "../../session-logic";
 import { ThreadDetailsItemsMenuItems } from "./ThreadDetailsItemsMenu";
 import {
@@ -328,6 +329,13 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               <ThreadAutomationsPanel
                 environmentId={props.environmentId}
                 threadId={props.threadId}
+              />
+            ) : null,
+          coordinatorBoard:
+            !props.draftId && visible.coordinatorBoard ? (
+              <ThreadDetailsCoordinatorBoard
+                compact={density !== "full"}
+                activeThreadRef={activeThreadRef}
               />
             ) : null,
           relationships:

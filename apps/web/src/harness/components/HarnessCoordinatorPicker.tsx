@@ -1,5 +1,8 @@
 /* oxlint-disable t3code/no-untranslated-copy -- custom agent harness UI */
 import { scopedThreadKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import {
   CheckIcon,
   PlusIcon,
@@ -9,6 +12,8 @@ import {
   UploadIcon,
 } from "lucide-react";
 import { type ChangeEvent, useRef, useState } from "react";
+import { ProviderModelPicker } from "../../components/chat/ProviderModelPicker";
+import { TraitsPicker } from "../../components/chat/TraitsPicker";
 import { Button } from "../../components/ui/button";
 import { Checkbox } from "../../components/ui/checkbox";
 import { Input } from "../../components/ui/input";
@@ -24,7 +29,12 @@ import { Textarea } from "../../components/ui/textarea";
 import { toastManager } from "../../components/ui/toast";
 import { Toggle, ToggleGroup } from "../../components/ui/toggle-group";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
-import { useProjects } from "../../state/entities";
+import { mergeEnvironmentSettings, useClientSettings } from "../../hooks/useSettings";
+import { getCustomModelOptionsByInstance } from "../../modelSelection";
+import { providerInstanceEntriesFor } from "../../providerInstances";
+import { useProjects, useServerConfigs } from "../../state/entities";
+import { useEnvironmentProvidersIgnoringCheckedAt } from "../../state/environments";
+import { EMPTY_SERVER_PROVIDERS } from "../../state/server";
 import { buildCoordinatorPolicySyncPrompt, sendMessageToCoordinator } from "../coordinatorBridge";
 import { useCoordinatorDraft, useHarnessWorkers } from "../harnessData";
 import {
@@ -182,6 +192,9 @@ export function HarnessCoordinatorPicker({
 
   const { allCards, workers } = useHarnessWorkers();
   const projects = useProjects();
+  const serverConfigs = useServerConfigs();
+  const clientSettings = useClientSettings();
+  const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt();
   const createDraft = useNewThreadHandler();
   const activeProjects = projects.filter((p) => !p.archivedAt);
   const defaultProject =
@@ -190,6 +203,33 @@ export function HarnessCoordinatorPicker({
   const targetProject =
     activeProjects.find((p) => `${p.environmentId}:${p.id}` === selectedProjectKey) ??
     defaultProject;
+
+  const modelEnvId = coordinator?.environmentId ?? targetProject?.environmentId ?? null;
+  const modelProviders =
+    (modelEnvId ? providersByEnvironment.get(modelEnvId) : undefined) ?? EMPTY_SERVER_PROVIDERS;
+  const modelServerSettings =
+    (modelEnvId ? serverConfigs.get(modelEnvId)?.settings : undefined) ?? DEFAULT_SERVER_SETTINGS;
+  const modelUnifiedSettings = mergeEnvironmentSettings(modelServerSettings, clientSettings);
+  const modelEntries = modelEnvId
+    ? providerInstanceEntriesFor(modelProviders, modelServerSettings, null)
+    : [];
+  const firstModelEntry =
+    modelEntries.find((entry) => entry.enabled && entry.isAvailable) ?? modelEntries[0];
+  const firstModelSlug = firstModelEntry?.models[0]?.slug;
+  const displayWorkerModel: ModelSelection | null =
+    draftSettings.defaultWorkerModelSelection ??
+    (firstModelEntry && firstModelSlug
+      ? createModelSelection(firstModelEntry.instanceId, firstModelSlug)
+      : null);
+  const activeModelEntry = displayWorkerModel
+    ? modelEntries.find((entry) => entry.instanceId === displayWorkerModel.instanceId)
+    : undefined;
+  const workerModelOptions = getCustomModelOptionsByInstance(
+    modelUnifiedSettings,
+    modelProviders,
+    displayWorkerModel?.instanceId,
+    displayWorkerModel?.model,
+  );
 
   const alias = name.trim() || DEFAULT_COORDINATOR;
   const parsedMaxWorkers = clampWorkers(maxWorkersInput, storedMaxWorkers);
@@ -720,6 +760,72 @@ export function HarnessCoordinatorPicker({
                       ))}
                     </SelectPopup>
                   </Select>
+                </div>
+                <div className="sm:col-span-2">
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-muted-foreground">
+                      Default worker model
+                    </span>
+                    {draftSettings.defaultWorkerModelSelection ? (
+                      <Button
+                        variant="ghost-muted"
+                        size="xs"
+                        onClick={() => updateSettings({ defaultWorkerModelSelection: null })}
+                      >
+                        <RotateCcwIcon />
+                        Auto
+                      </Button>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">
+                        Auto (project / coordinator default)
+                      </span>
+                    )}
+                  </div>
+                  {displayWorkerModel && modelEntries.length > 0 ? (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <ProviderModelPicker
+                        environmentId={modelEnvId}
+                        activeInstanceId={displayWorkerModel.instanceId}
+                        model={displayWorkerModel.model}
+                        lockedProvider={null}
+                        instanceEntries={modelEntries}
+                        modelOptionsByInstance={workerModelOptions}
+                        triggerAriaLabel="Default worker model"
+                        onInstanceModelChange={(instanceId, model) =>
+                          updateSettings({
+                            defaultWorkerModelSelection: pickModelSelection(
+                              displayWorkerModel,
+                              instanceId,
+                              model,
+                            ),
+                          })
+                        }
+                      />
+                      {activeModelEntry ? (
+                        <TraitsPicker
+                          provider={activeModelEntry.driverKind}
+                          models={activeModelEntry.models}
+                          model={displayWorkerModel.model}
+                          modelOptions={displayWorkerModel.options ?? []}
+                          closeOnClick={false}
+                          allowPromptInjectedEffort={false}
+                          onModelOptionsChange={(options) =>
+                            updateSettings({
+                              defaultWorkerModelSelection: createModelSelection(
+                                displayWorkerModel.instanceId,
+                                displayWorkerModel.model,
+                                options,
+                              ),
+                            })
+                          }
+                        />
+                      ) : null}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-muted-foreground">
+                      No provider models available yet.
+                    </p>
+                  )}
                 </div>
               </div>
             </section>

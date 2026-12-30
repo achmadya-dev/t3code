@@ -14,6 +14,7 @@ import {
   CircleDotIcon,
   InboxIcon,
   MessageSquareIcon,
+  PlayIcon,
   PlusIcon,
   RefreshCwIcon,
 } from "lucide-react";
@@ -94,6 +95,7 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
   const add = useHarnessStore((s) => s.addInboxItem);
   const update = useHarnessStore((s) => s.updateInboxItem);
   const done = useHarnessStore((s) => s.markInboxDone);
+  const openSpawnWorker = useHarnessStore((s) => s.openSpawnWorker);
   const coordinator = useHarnessStore((s) => s.coordinator);
   const coordinatorSettings = useHarnessStore((s) => s.coordinatorSettings);
   const maxWorkers = useHarnessStore((s) => s.maxWorkers);
@@ -447,6 +449,11 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
             {source.reviewPrCount > 0 ? (
               <span className="harness-count">{source.reviewPrCount}</span>
             ) : null}
+            {source.stalePrCount > 0 ? (
+              <span className="harness-count" data-tone="attention">
+                {source.stalePrCount} 30d+
+              </span>
+            ) : null}
           </Button>
           <Button
             variant="ghost"
@@ -465,6 +472,11 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
             <span>Issues</span>
             {source.openIssueCount > 0 ? (
               <span className="harness-count">{source.openIssueCount}</span>
+            ) : null}
+            {source.staleIssueCount > 0 ? (
+              <span className="harness-count" data-tone="attention">
+                {source.staleIssueCount} 30d+
+              </span>
             ) : null}
           </Button>
         </div>
@@ -521,22 +533,47 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
               {active.ask && active.ask !== active.title && (
                 <p className="harness-callout">{active.ask}</p>
               )}
-              {active.threadRef && (
+              <div className="flex flex-wrap items-center gap-2">
+                {active.threadRef && (
+                  <Button
+                    variant="default"
+                    size="sm"
+                    onClick={() => {
+                      if (!active.threadRef) return;
+                      void navigate({
+                        to: "/$environmentId/$threadId",
+                        params: buildThreadRouteParams(active.threadRef),
+                      });
+                    }}
+                  >
+                    Open thread{active.source !== "custom" ? " & respond" : ""}
+                    <ArrowUpRightIcon />
+                  </Button>
+                )}
                 <Button
-                  variant="default"
+                  variant="outline"
                   size="sm"
                   onClick={() => {
-                    if (!active.threadRef) return;
-                    void navigate({
-                      to: "/$environmentId/$threadId",
-                      params: buildThreadRouteParams(active.threadRef),
+                    const briefParts = [
+                      active.ask && active.ask !== active.title ? active.ask : "",
+                      active.context && active.context !== active.ask ? active.context : "",
+                    ].filter(Boolean);
+                    openSpawnWorker({
+                      title: active.title,
+                      brief: briefParts.join("\n\n") || active.title,
+                      ...(selectedItem?.projectName
+                        ? { projectName: selectedItem.projectName }
+                        : {}),
+                      ...(selectedItem ? { inboxItemId: selectedItem.id } : {}),
+                      sourceLabel: `Inbox · ${active.originLabel}`,
+                      ...(active.links[0]?.url ? { url: active.links[0].url } : {}),
                     });
                   }}
                 >
-                  Open thread{active.source !== "custom" ? " & respond" : ""}
-                  <ArrowUpRightIcon />
+                  <PlayIcon />
+                  Spawn worker
                 </Button>
-              )}
+              </div>
               {active.context && active.context !== active.ask && (
                 <p className="whitespace-pre-wrap leading-relaxed">{active.context}</p>
               )}
