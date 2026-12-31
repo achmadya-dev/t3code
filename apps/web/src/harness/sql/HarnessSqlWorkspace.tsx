@@ -1,5 +1,6 @@
 /* oxlint-disable t3code/no-untranslated-copy -- custom agent harness UI */
 import { useNavigate } from "@tanstack/react-router";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   AlignLeftIcon,
   BookmarkIcon,
@@ -784,6 +785,324 @@ interface QueryRunState {
   readonly runningQueryId: string | null;
 }
 
+const SQL_TREE_ROW_HEIGHT = 26;
+
+type SqlSidebarFlatRow =
+  | {
+      readonly kind: "schema";
+      readonly key: string;
+      readonly schemaName: string;
+      readonly open: boolean;
+      readonly count: number;
+    }
+  | {
+      readonly kind: "table";
+      readonly key: string;
+      readonly schemaName: string;
+      readonly table: SqlTableObject;
+      readonly open: boolean;
+    }
+  | {
+      readonly kind: "column";
+      readonly key: string;
+      readonly name: string;
+      readonly type: string;
+      readonly isPrimaryKey: boolean;
+      readonly isForeignKey: boolean;
+    }
+  | {
+      readonly kind: "meta";
+      readonly key: string;
+      readonly text: string;
+    };
+
+function SqlObjectBrowserSidebar({
+  sidebarWidth,
+  objectFilter,
+  onObjectFilterChange,
+  effectiveConnectionId,
+  schemaLoading,
+  onRefreshSchema,
+  activeConnection,
+  activeDatabase,
+  schemaError,
+  visibleSchemas,
+  expandedSchemas,
+  onToggleSchema,
+  expandedTables,
+  onToggleTable,
+  tableDetailsByKey,
+  capabilities,
+  onNewConnection,
+  onOpenTable,
+  onOpenStructure,
+  onOpenSelectQuery,
+}: {
+  readonly sidebarWidth: number;
+  readonly objectFilter: string;
+  readonly onObjectFilterChange: (value: string) => void;
+  readonly effectiveConnectionId: string | null;
+  readonly schemaLoading: boolean;
+  readonly onRefreshSchema: () => void;
+  readonly activeConnection: SqlConnectionProfile | null;
+  readonly activeDatabase: string | null;
+  readonly schemaError: string | null;
+  readonly visibleSchemas: readonly {
+    readonly name: string;
+    readonly tables: readonly SqlTableObject[];
+  }[];
+  readonly expandedSchemas: Readonly<Record<string, boolean>>;
+  readonly onToggleSchema: (schemaName: string, currentlyOpen: boolean) => void;
+  readonly expandedTables: Readonly<Record<string, boolean>>;
+  readonly onToggleTable: (schemaName: string, table: SqlTableObject) => void;
+  readonly tableDetailsByKey: Readonly<Record<string, SqlTableDetail>>;
+  readonly capabilities: SqlCapabilities | null;
+  readonly onNewConnection: () => void;
+  readonly onOpenTable: (schemaName: string, tableName: string) => void;
+  readonly onOpenStructure: (schemaName: string, tableName: string) => void;
+  readonly onOpenSelectQuery: (schemaName: string, tableName: string) => void;
+}) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const flatRows: SqlSidebarFlatRow[] = [];
+
+  if (activeConnection && !schemaError && !schemaLoading) {
+    for (const schema of visibleSchemas) {
+      const schemaOpen = expandedSchemas[schema.name] ?? true;
+      flatRows.push({
+        kind: "schema",
+        key: `s:${schema.name}`,
+        schemaName: schema.name,
+        open: schemaOpen,
+        count: schema.tables.length,
+      });
+      if (!schemaOpen) continue;
+      for (const tbl of schema.tables) {
+        const tblKey = tableDetailKey(activeConnection.id, activeDatabase, schema.name, tbl.name);
+        const tblOpen = Boolean(expandedTables[tblKey]);
+        flatRows.push({
+          kind: "table",
+          key: `t:${tblKey}`,
+          schemaName: schema.name,
+          table: tbl,
+          open: tblOpen,
+        });
+        const detail = tblOpen ? tableDetailsByKey[tblKey] : undefined;
+        if (!detail) continue;
+        for (const col of detail.columns) {
+          flatRows.push({
+            kind: "column",
+            key: `c:${tblKey}:${col.name}`,
+            name: col.name,
+            type: col.type,
+            isPrimaryKey: col.isPrimaryKey,
+            isForeignKey: col.isForeignKey,
+          });
+        }
+        if (detail.indexes.length > 0) {
+          flatRows.push({
+            kind: "meta",
+            key: `idx:${tblKey}`,
+            text: `Indexes: ${detail.indexes.map((i) => i.name).join(", ")}`,
+          });
+        }
+        if (detail.foreignKeys.length > 0) {
+          flatRows.push({
+            kind: "meta",
+            key: `fk:${tblKey}`,
+            text: `FKs: ${detail.foreignKeys.map((fk) => `${fk.column}->${fk.referencedTable}.${fk.referencedColumn}`).join(", ")}`,
+          });
+        }
+      }
+    }
+  }
+
+  // oxlint-disable-next-line react/incompatible-library -- @tanstack/react-virtual useVirtualizer is required for virtualized SQL schema sidebar rows
+  const virtualizer = useVirtualizer({
+    count: flatRows.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => SQL_TREE_ROW_HEIGHT,
+    overscan: 15,
+  });
+
+  return (
+    <aside data-sql-sidebar style={{ width: sidebarWidth }}>
+      <div className="flex items-center gap-1 border-b border-border p-2">
+        <div className="relative min-w-0 flex-1">
+          <Input
+            size="compact"
+            placeholder="Filter tables..."
+            value={objectFilter}
+            onChange={(event) => onObjectFilterChange(event.currentTarget.value)}
+          />
+        </div>
+        <SharedTooltipTrigger
+          label="Refresh schema"
+          render={
+            <Button
+              variant="ghost-muted"
+              size="icon-xs"
+              disabled={!effectiveConnectionId || schemaLoading}
+              onClick={onRefreshSchema}
+            >
+              <RefreshCwIcon />
+            </Button>
+          }
+        />
+      </div>
+      <div ref={scrollRef} className="flex-1 overflow-y-auto p-1.5">
+        {!activeConnection ? (
+          <div className="flex flex-col items-center gap-2 p-4 text-center text-xs text-muted-foreground">
+            <SearchIcon className="size-4 opacity-50" />
+            <span>Add a database connection to browse schemas and tables.</span>
+            <Button variant="outline" size="xs" onClick={onNewConnection}>
+              <PlusIcon /> New Connection
+            </Button>
+          </div>
+        ) : schemaError ? (
+          <div data-sql-error-banner className="rounded-md border border-border">
+            <span>{schemaError}</span>
+          </div>
+        ) : schemaLoading ? (
+          <div className="p-3 text-xs text-muted-foreground">Loading schema...</div>
+        ) : visibleSchemas.length === 0 ? (
+          <div className="p-3 text-xs text-muted-foreground">No tables or views found.</div>
+        ) : (
+          <div
+            style={{
+              height: `${virtualizer.getTotalSize()}px`,
+              position: "relative",
+              width: "100%",
+            }}
+          >
+            {virtualizer.getVirtualItems().map((virtualRow) => {
+              const row = flatRows[virtualRow.index];
+              if (!row) return null;
+              const style = {
+                position: "absolute" as const,
+                top: 0,
+                left: 0,
+                width: "100%",
+                height: `${SQL_TREE_ROW_HEIGHT}px`,
+                transform: `translateY(${virtualRow.start}px)`,
+              };
+              if (row.kind === "schema") {
+                return (
+                  <button
+                    key={row.key}
+                    type="button"
+                    data-sql-tree-row
+                    style={style}
+                    onClick={() => onToggleSchema(row.schemaName, row.open)}
+                  >
+                    {row.open ? (
+                      <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    ) : (
+                      <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    )}
+                    <DatabaseIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="truncate font-semibold">{row.schemaName}</span>
+                    <span className="ml-auto text-3xs text-muted-foreground">{row.count}</span>
+                  </button>
+                );
+              }
+              if (row.kind === "table") {
+                return (
+                  <div key={row.key} data-sql-tree-row style={{ ...style, paddingLeft: "18px" }}>
+                    <button
+                      type="button"
+                      className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm hover:bg-muted"
+                      aria-label={row.open ? "Collapse table" : "Expand table"}
+                      onClick={() => onToggleTable(row.schemaName, row.table)}
+                    >
+                      {row.open ? (
+                        <ChevronDownIcon className="size-3 text-muted-foreground" />
+                      ) : (
+                        <ChevronRightIcon className="size-3 text-muted-foreground" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                      onClick={() => onOpenTable(row.schemaName, row.table.name)}
+                    >
+                      {row.table.type === "table" ? (
+                        <Table2Icon className="size-3.5 shrink-0 text-primary" />
+                      ) : (
+                        <ViewIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                      )}
+                      <span className="truncate">{row.table.name}</span>
+                    </button>
+                    <span data-sql-tree-actions>
+                      <SharedTooltipTrigger
+                        label="Structure & DDL"
+                        render={
+                          <button
+                            type="button"
+                            className="inline-flex size-4 items-center justify-center rounded-sm hover:bg-muted"
+                            onClick={() => onOpenStructure(row.schemaName, row.table.name)}
+                          >
+                            <TablePropertiesIcon className="size-3" />
+                          </button>
+                        }
+                      />
+                      <SharedTooltipTrigger
+                        label="New SELECT query"
+                        render={
+                          <button
+                            type="button"
+                            className="inline-flex size-4 items-center justify-center rounded-sm hover:bg-muted"
+                            onClick={() => onOpenSelectQuery(row.schemaName, row.table.name)}
+                          >
+                            <FileCode2Icon className="size-3" />
+                          </button>
+                        }
+                      />
+                    </span>
+                  </div>
+                );
+              }
+              if (row.kind === "column") {
+                return (
+                  <div
+                    key={row.key}
+                    style={{ ...style, paddingLeft: "36px", paddingRight: "4px" }}
+                    className="flex items-center gap-1 overflow-hidden font-mono text-2xs text-muted-foreground"
+                  >
+                    <Columns3Icon className="size-3 shrink-0 opacity-60" />
+                    <span className="truncate text-foreground">{row.name}</span>
+                    {row.isPrimaryKey ? (
+                      <span className="text-3xs font-semibold text-primary">PK</span>
+                    ) : null}
+                    {row.isForeignKey ? <Link2Icon className="size-2.5 shrink-0" /> : null}
+                    <span className="ml-auto truncate text-3xs">{row.type}</span>
+                  </div>
+                );
+              }
+              return (
+                <div
+                  key={row.key}
+                  style={{ ...style, paddingLeft: "36px", paddingRight: "4px" }}
+                  className="flex items-center truncate text-3xs text-muted-foreground"
+                >
+                  <span className="truncate">{row.text}</span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+      {capabilities ? (
+        <div className="flex items-center justify-between border-t border-border px-2.5 py-1.5 text-3xs text-muted-foreground">
+          <span>
+            Drivers: PG {capabilities.postgres ? "on" : "off"} · MySQL{" "}
+            {capabilities.mysql ? "on" : "off"} · SQLite {capabilities.sqlite ? "on" : "off"}
+          </span>
+        </div>
+      ) : null}
+    </aside>
+  );
+}
+
 export function HarnessSqlWorkspace({ mode = "page" }: HarnessSqlWorkspaceProps) {
   const navigate = useNavigate();
 
@@ -1383,239 +1702,60 @@ export function HarnessSqlWorkspace({ mode = "page" }: HarnessSqlWorkspaceProps)
         <div data-sql-body>
           {sidebarOpen ? (
             <>
-              <aside data-sql-sidebar style={{ width: sidebarWidth }}>
-                <div className="flex items-center gap-1 border-b border-border p-2">
-                  <div className="relative min-w-0 flex-1">
-                    <Input
-                      size="compact"
-                      placeholder="Filter tables..."
-                      value={objectFilter}
-                      onChange={(event) => setObjectFilter(event.currentTarget.value)}
-                    />
-                  </div>
-                  <SharedTooltipTrigger
-                    label="Refresh schema"
-                    render={
-                      <Button
-                        variant="ghost-muted"
-                        size="icon-xs"
-                        disabled={!effectiveConnectionId || schemaLoading}
-                        onClick={() => {
-                          setTableDetailsByKey({});
-                          setSchemaReloadTick((n) => n + 1);
-                        }}
-                      >
-                        <RefreshCwIcon />
-                      </Button>
-                    }
-                  />
-                </div>
-                <div className="flex-1 overflow-y-auto p-1.5">
-                  {!activeConnection ? (
-                    <div className="flex flex-col items-center gap-2 p-4 text-center text-xs text-muted-foreground">
-                      <SearchIcon className="size-4 opacity-50" />
-                      <span>Add a database connection to browse schemas and tables.</span>
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        onClick={() => setConnectionModal({ open: true, target: null })}
-                      >
-                        <PlusIcon /> New Connection
-                      </Button>
-                    </div>
-                  ) : schemaError ? (
-                    <div data-sql-error-banner className="rounded-md border border-border">
-                      <span>{schemaError}</span>
-                    </div>
-                  ) : schemaLoading ? (
-                    <div className="p-3 text-xs text-muted-foreground">Loading schema...</div>
-                  ) : visibleSchemas.length === 0 ? (
-                    <div className="p-3 text-xs text-muted-foreground">
-                      No tables or views found.
-                    </div>
-                  ) : (
-                    <div className="flex flex-col gap-0.5">
-                      {visibleSchemas.map((schema) => {
-                        const schemaOpen = expandedSchemas[schema.name] ?? true;
-                        return (
-                          <div key={schema.name}>
-                            <button
-                              type="button"
-                              data-sql-tree-row
-                              onClick={() =>
-                                setExpandedSchemas((prev) => ({
-                                  ...prev,
-                                  [schema.name]: !schemaOpen,
-                                }))
-                              }
-                            >
-                              {schemaOpen ? (
-                                <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                              ) : (
-                                <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                              )}
-                              <DatabaseIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                              <span className="truncate font-semibold">{schema.name}</span>
-                              <span className="ml-auto text-3xs text-muted-foreground">
-                                {schema.tables.length}
-                              </span>
-                            </button>
-                            {schemaOpen ? (
-                              <div className="ml-3 flex flex-col gap-0.5 border-l border-border pl-1.5">
-                                {schema.tables.map((tbl) => {
-                                  const key = tableDetailKey(
-                                    activeConnection.id,
-                                    activeDatabase,
-                                    schema.name,
-                                    tbl.name,
-                                  );
-                                  const tblOpen = Boolean(expandedTables[key]);
-                                  const detail = tableDetailsByKey[key];
-                                  return (
-                                    <div key={tbl.name}>
-                                      <div data-sql-tree-row>
-                                        <button
-                                          type="button"
-                                          className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm hover:bg-muted"
-                                          aria-label={tblOpen ? "Collapse table" : "Expand table"}
-                                          onClick={() =>
-                                            void handleToggleTableExpand(schema.name, tbl)
-                                          }
-                                        >
-                                          {tblOpen ? (
-                                            <ChevronDownIcon className="size-3 text-muted-foreground" />
-                                          ) : (
-                                            <ChevronRightIcon className="size-3 text-muted-foreground" />
-                                          )}
-                                        </button>
-                                        <button
-                                          type="button"
-                                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                                          onClick={() =>
-                                            openTableTab({
-                                              connectionId: activeConnection.id,
-                                              database: activeDatabase,
-                                              schema: schema.name,
-                                              table: tbl.name,
-                                            })
-                                          }
-                                        >
-                                          {tbl.type === "table" ? (
-                                            <Table2Icon className="size-3.5 shrink-0 text-primary" />
-                                          ) : (
-                                            <ViewIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                                          )}
-                                          <span className="truncate">{tbl.name}</span>
-                                        </button>
-                                        <span data-sql-tree-actions>
-                                          <SharedTooltipTrigger
-                                            label="Structure & DDL"
-                                            render={
-                                              <button
-                                                type="button"
-                                                className="inline-flex size-4 items-center justify-center rounded-sm hover:bg-muted"
-                                                onClick={() =>
-                                                  openStructureTab({
-                                                    connectionId: activeConnection.id,
-                                                    database: activeDatabase,
-                                                    schema: schema.name,
-                                                    table: tbl.name,
-                                                  })
-                                                }
-                                              >
-                                                <TablePropertiesIcon className="size-3" />
-                                              </button>
-                                            }
-                                          />
-                                          <SharedTooltipTrigger
-                                            label="New SELECT query"
-                                            render={
-                                              <button
-                                                type="button"
-                                                className="inline-flex size-4 items-center justify-center rounded-sm hover:bg-muted"
-                                                onClick={() =>
-                                                  openQueryTab({
-                                                    title: tbl.name,
-                                                    connectionId: activeConnection.id,
-                                                    database: activeDatabase,
-                                                    sql: buildSelectPreviewSql(
-                                                      activeConnection.driver,
-                                                      schema.name,
-                                                      tbl.name,
-                                                    ),
-                                                  })
-                                                }
-                                              >
-                                                <FileCode2Icon className="size-3" />
-                                              </button>
-                                            }
-                                          />
-                                        </span>
-                                      </div>
-                                      {tblOpen && detail ? (
-                                        <div className="ml-4 flex flex-col gap-0.5 py-0.5 text-2xs text-muted-foreground">
-                                          {detail.columns.map((col) => (
-                                            <div
-                                              key={col.name}
-                                              className="flex items-center gap-1 px-1 py-0.5 font-mono"
-                                            >
-                                              <Columns3Icon className="size-3 shrink-0 opacity-60" />
-                                              <span className="truncate text-foreground">
-                                                {col.name}
-                                              </span>
-                                              {col.isPrimaryKey ? (
-                                                <span className="text-3xs font-semibold text-primary">
-                                                  PK
-                                                </span>
-                                              ) : null}
-                                              {col.isForeignKey ? (
-                                                <Link2Icon className="size-2.5 shrink-0" />
-                                              ) : null}
-                                              <span className="ml-auto truncate text-3xs">
-                                                {col.type}
-                                              </span>
-                                            </div>
-                                          ))}
-                                          {detail.indexes.length > 0 ? (
-                                            <div className="px-1 pt-0.5 text-3xs">
-                                              Indexes:{" "}
-                                              {detail.indexes.map((i) => i.name).join(", ")}
-                                            </div>
-                                          ) : null}
-                                          {detail.foreignKeys.length > 0 ? (
-                                            <div className="px-1 pt-0.5 text-3xs">
-                                              FKs:{" "}
-                                              {detail.foreignKeys
-                                                .map(
-                                                  (fk) =>
-                                                    `${fk.column}->${fk.referencedTable}.${fk.referencedColumn}`,
-                                                )
-                                                .join(", ")}
-                                            </div>
-                                          ) : null}
-                                        </div>
-                                      ) : null}
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            ) : null}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-                {capabilities ? (
-                  <div className="flex items-center justify-between border-t border-border px-2.5 py-1.5 text-3xs text-muted-foreground">
-                    <span>
-                      Drivers: PG {capabilities.postgres ? "on" : "off"} · MySQL{" "}
-                      {capabilities.mysql ? "on" : "off"} · SQLite{" "}
-                      {capabilities.sqlite ? "on" : "off"}
-                    </span>
-                  </div>
-                ) : null}
-              </aside>
+              <SqlObjectBrowserSidebar
+                sidebarWidth={sidebarWidth}
+                objectFilter={objectFilter}
+                onObjectFilterChange={setObjectFilter}
+                effectiveConnectionId={effectiveConnectionId}
+                schemaLoading={schemaLoading}
+                onRefreshSchema={() => {
+                  setTableDetailsByKey({});
+                  setSchemaReloadTick((n) => n + 1);
+                }}
+                activeConnection={activeConnection}
+                activeDatabase={activeDatabase}
+                schemaError={schemaError}
+                visibleSchemas={visibleSchemas}
+                expandedSchemas={expandedSchemas}
+                onToggleSchema={(schemaName, currentlyOpen) =>
+                  setExpandedSchemas((prev) => ({
+                    ...prev,
+                    [schemaName]: !currentlyOpen,
+                  }))
+                }
+                expandedTables={expandedTables}
+                onToggleTable={(schemaName, tbl) => void handleToggleTableExpand(schemaName, tbl)}
+                tableDetailsByKey={tableDetailsByKey}
+                capabilities={capabilities}
+                onNewConnection={() => setConnectionModal({ open: true, target: null })}
+                onOpenTable={(schemaName, tableName) => {
+                  if (!activeConnection) return;
+                  openTableTab({
+                    connectionId: activeConnection.id,
+                    database: activeDatabase,
+                    schema: schemaName,
+                    table: tableName,
+                  });
+                }}
+                onOpenStructure={(schemaName, tableName) => {
+                  if (!activeConnection) return;
+                  openStructureTab({
+                    connectionId: activeConnection.id,
+                    database: activeDatabase,
+                    schema: schemaName,
+                    table: tableName,
+                  });
+                }}
+                onOpenSelectQuery={(schemaName, tableName) => {
+                  if (!activeConnection) return;
+                  openQueryTab({
+                    title: tableName,
+                    connectionId: activeConnection.id,
+                    database: activeDatabase,
+                    sql: buildSelectPreviewSql(activeConnection.driver, schemaName, tableName),
+                  });
+                }}
+              />
               <div
                 data-sql-split-v
                 data-dragging={draggingSidebar ? "true" : undefined}

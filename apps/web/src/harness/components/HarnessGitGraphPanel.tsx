@@ -4,6 +4,7 @@ import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { VcsRef } from "@t3tools/contracts/git";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   AlertCircleIcon,
   ArchiveIcon,
@@ -536,8 +537,17 @@ function SourceTreeGitManager({
   });
   const commitBoxRef = useRef<HTMLTextAreaElement | null>(null);
   const commitRowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const commitListScrollRef = useRef<HTMLDivElement | null>(null);
   const historyStackRef = useRef<HTMLDivElement | null>(null);
   const loadedOverviewCwdRef = useRef<string | null>(initialOverview ? cwd : null);
+
+  // oxlint-disable-next-line react/incompatible-library -- @tanstack/react-virtual useVirtualizer is required for virtualized Git Graph rows
+  const commitVirtualizer = useVirtualizer({
+    count: commits.length,
+    getScrollElement: () => commitListScrollRef.current,
+    estimateSize: () => ROW_H,
+    overscan: 12,
+  });
 
   const nowMinute = useNowMinute();
   const nowMs = Date.parse(`${nowMinute}:00.000Z`);
@@ -1017,9 +1027,10 @@ function SourceTreeGitManager({
     setView("history");
     setSelectedCommitFile(null);
     setBodyExpanded(false);
-    const matchedRow = commits.find((c) => c.sha === sha);
-    if (matchedRow) {
+    const matchedIdx = commits.findIndex((c) => c.sha === sha);
+    if (matchedIdx >= 0) {
       setSelectedCommitSha(sha);
+      commitVirtualizer.scrollToIndex(matchedIdx, { align: "auto" });
       requestAnimationFrame(() => {
         commitRowRefs.current.get(sha)?.scrollIntoView({ block: "nearest" });
       });
@@ -1032,19 +1043,27 @@ function SourceTreeGitManager({
   const handleCommitListKeyDown = (event: React.KeyboardEvent, idx: number) => {
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      const next = commits[idx + 1];
+      const nextIdx = idx + 1;
+      const next = commits[nextIdx];
       if (next) {
         selectCommit(next.sha);
-        commitRowRefs.current.get(next.sha)?.focus();
+        commitVirtualizer.scrollToIndex(nextIdx, { align: "auto" });
+        const existing = commitRowRefs.current.get(next.sha);
+        if (existing) existing.focus();
+        else requestAnimationFrame(() => commitRowRefs.current.get(next.sha)?.focus());
       }
       return;
     }
     if (event.key === "ArrowUp") {
       event.preventDefault();
-      const prev = commits[idx - 1];
+      const prevIdx = idx - 1;
+      const prev = commits[prevIdx];
       if (prev) {
         selectCommit(prev.sha);
-        commitRowRefs.current.get(prev.sha)?.focus();
+        commitVirtualizer.scrollToIndex(prevIdx, { align: "auto" });
+        const existing = commitRowRefs.current.get(prev.sha);
+        if (existing) existing.focus();
+        else requestAnimationFrame(() => commitRowRefs.current.get(prev.sha)?.focus());
       }
       return;
     }
@@ -2203,6 +2222,7 @@ function SourceTreeGitManager({
               ) : null}
 
               <div
+                ref={commitListScrollRef}
                 className="harness-st-upper harness-scroll"
                 style={{ flex: `0 0 ${splitPercent}%` }}
               >
@@ -2259,135 +2279,160 @@ function SourceTreeGitManager({
                       <span className="w-6 shrink-0" />
                     </button>
                   ) : null}
-                  {commits.map((commit, idx) => {
-                    const node = layout.rows[idx]!;
-                    const active = !selectedStashRef && selectedCommitSha === commit.sha;
-                    return (
-                      <div
-                        key={commit.sha}
-                        ref={(el) => {
-                          if (el) commitRowRefs.current.set(commit.sha, el);
-                          else commitRowRefs.current.delete(commit.sha);
-                        }}
-                        className="harness-st-row group"
-                        data-active={active ? "true" : undefined}
-                        onClick={() => selectCommit(commit.sha)}
-                        role="button"
-                        tabIndex={0}
-                        onKeyDown={(e) => handleCommitListKeyDown(e, idx)}
-                      >
-                        <GraphCell node={node} maxLanes={layout.maxLanes} active={active} />
-                        <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
-                          {commit.refs.slice(0, 4).map((ref) => (
-                            <span
-                              key={`${ref.kind}:${ref.name}`}
-                              className="harness-st-ref"
-                              data-ref-kind={ref.kind}
-                            >
-                              {ref.name}
-                            </span>
-                          ))}
-                          <span className="min-w-0 flex-1 truncate">{commit.subject}</span>
-                        </span>
-                        <span className="harness-st-col-author w-32 shrink-0 truncate text-xs text-muted-foreground">
-                          {commit.authorName}
-                        </span>
-                        <span className="harness-st-col-date w-16 shrink-0 text-end text-xs text-muted-foreground">
-                          {formatRelativeTime(commit.committedAt, nowMs)}
-                        </span>
-                        <span className="harness-st-col-sha w-16 shrink-0 text-end font-mono text-xs text-muted-foreground">
-                          {commit.sha.slice(0, 7)}
-                        </span>
-                        <Menu>
-                          <MenuTrigger
-                            render={
-                              <Button
-                                variant="ghost-muted"
-                                size="icon-micro"
-                                aria-label={`Actions for commit ${commit.sha.slice(0, 7)}`}
-                                onClick={(e) => e.stopPropagation()}
-                              />
-                            }
-                          >
-                            <EllipsisIcon />
-                          </MenuTrigger>
-                          <MenuPopup align="end">
-                            <MenuItem
-                              onClick={() =>
-                                void runAction(`Checked out ${commit.sha.slice(0, 7)}`, () =>
-                                  gitCheckout({ cwd, target: commit.sha }),
-                                )
+                  <div
+                    style={{
+                      height: `${commitVirtualizer.getTotalSize()}px`,
+                      position: "relative",
+                    }}
+                  >
+                    {commitVirtualizer.getVirtualItems().map((virtualRow) => {
+                      const idx = virtualRow.index;
+                      const commit = commits[idx];
+                      const node = layout.rows[idx];
+                      if (!commit || !node) return null;
+                      const active = !selectedStashRef && selectedCommitSha === commit.sha;
+                      return (
+                        <div
+                          key={commit.sha}
+                          ref={(el) => {
+                            if (el) commitRowRefs.current.set(commit.sha, el);
+                            else commitRowRefs.current.delete(commit.sha);
+                          }}
+                          className="harness-st-row group"
+                          style={{
+                            position: "absolute",
+                            top: 0,
+                            left: 0,
+                            width: "100%",
+                            height: `${ROW_H}px`,
+                            transform: `translateY(${virtualRow.start}px)`,
+                          }}
+                          data-active={active ? "true" : undefined}
+                          onClick={() => selectCommit(commit.sha)}
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={(e) => handleCommitListKeyDown(e, idx)}
+                        >
+                          <GraphCell node={node} maxLanes={layout.maxLanes} active={active} />
+                          <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+                            {commit.refs.slice(0, 4).map((ref) => (
+                              <span
+                                key={`${ref.kind}:${ref.name}`}
+                                className="harness-st-ref"
+                                data-ref-kind={ref.kind}
+                              >
+                                {ref.name}
+                              </span>
+                            ))}
+                            <span className="min-w-0 flex-1 truncate">{commit.subject}</span>
+                          </span>
+                          <span className="harness-st-col-author w-32 shrink-0 truncate text-xs text-muted-foreground">
+                            {commit.authorName}
+                          </span>
+                          <span className="harness-st-col-date w-16 shrink-0 text-end text-xs text-muted-foreground">
+                            {formatRelativeTime(commit.committedAt, nowMs)}
+                          </span>
+                          <span className="harness-st-col-sha w-16 shrink-0 text-end font-mono text-xs text-muted-foreground">
+                            {commit.sha.slice(0, 7)}
+                          </span>
+                          <Menu>
+                            <MenuTrigger
+                              render={
+                                <Button
+                                  variant="ghost-muted"
+                                  size="icon-micro"
+                                  aria-label={`Actions for commit ${commit.sha.slice(0, 7)}`}
+                                  onClick={(e) => e.stopPropagation()}
+                                />
                               }
                             >
-                              Checkout commit
-                            </MenuItem>
-                            <MenuItem
-                              onClick={() => {
-                                setDialogInput("");
-                                setActionDialog({ kind: "create-branch", startPoint: commit.sha });
-                              }}
-                            >
-                              Create branch here…
-                            </MenuItem>
-                            <MenuItem
-                              onClick={() => {
-                                setDialogInput("");
-                                setDialogInput2("");
-                                setActionDialog({ kind: "create-tag", sha: commit.sha });
-                              }}
-                            >
-                              Create tag here…
-                            </MenuItem>
-                            <MenuSeparator />
-                            <MenuItem
-                              onClick={() =>
-                                void runAction(`Cherry-picked ${commit.sha.slice(0, 7)}`, () =>
-                                  gitCherryPick({ cwd, sha: commit.sha }),
-                                )
-                              }
-                            >
-                              Cherry-pick
-                            </MenuItem>
-                            <MenuItem
-                              onClick={() =>
-                                void runAction(`Reverted ${commit.sha.slice(0, 7)}`, () =>
-                                  gitRevert({ cwd, sha: commit.sha }),
-                                )
-                              }
-                            >
-                              Revert commit
-                            </MenuItem>
-                            <MenuSeparator />
-                            <MenuItem
-                              onClick={() =>
-                                setConfirmAction({ kind: "reset", sha: commit.sha, mode: "soft" })
-                              }
-                            >
-                              Reset {currentBranch} (Soft)
-                            </MenuItem>
-                            <MenuItem
-                              onClick={() =>
-                                setConfirmAction({ kind: "reset", sha: commit.sha, mode: "mixed" })
-                              }
-                            >
-                              Reset {currentBranch} (Mixed)
-                            </MenuItem>
-                            <MenuItem
-                              onClick={() =>
-                                setConfirmAction({ kind: "reset", sha: commit.sha, mode: "hard" })
-                              }
-                            >
-                              Reset {currentBranch} (Hard)
-                            </MenuItem>
-                            <MenuSeparator />
-                            <MenuItem onClick={() => copyText(commit.sha, "commit SHA")}>
-                              Copy full SHA
-                            </MenuItem>
-                          </MenuPopup>
-                        </Menu>
-                      </div>
-                    );
-                  })}
+                              <EllipsisIcon />
+                            </MenuTrigger>
+                            <MenuPopup align="end">
+                              <MenuItem
+                                onClick={() =>
+                                  void runAction(`Checked out ${commit.sha.slice(0, 7)}`, () =>
+                                    gitCheckout({ cwd, target: commit.sha }),
+                                  )
+                                }
+                              >
+                                Checkout commit
+                              </MenuItem>
+                              <MenuItem
+                                onClick={() => {
+                                  setDialogInput("");
+                                  setActionDialog({
+                                    kind: "create-branch",
+                                    startPoint: commit.sha,
+                                  });
+                                }}
+                              >
+                                Create branch here…
+                              </MenuItem>
+                              <MenuItem
+                                onClick={() => {
+                                  setDialogInput("");
+                                  setDialogInput2("");
+                                  setActionDialog({ kind: "create-tag", sha: commit.sha });
+                                }}
+                              >
+                                Create tag here…
+                              </MenuItem>
+                              <MenuSeparator />
+                              <MenuItem
+                                onClick={() =>
+                                  void runAction(`Cherry-picked ${commit.sha.slice(0, 7)}`, () =>
+                                    gitCherryPick({ cwd, sha: commit.sha }),
+                                  )
+                                }
+                              >
+                                Cherry-pick
+                              </MenuItem>
+                              <MenuItem
+                                onClick={() =>
+                                  void runAction(`Reverted ${commit.sha.slice(0, 7)}`, () =>
+                                    gitRevert({ cwd, sha: commit.sha }),
+                                  )
+                                }
+                              >
+                                Revert commit
+                              </MenuItem>
+                              <MenuSeparator />
+                              <MenuItem
+                                onClick={() =>
+                                  setConfirmAction({ kind: "reset", sha: commit.sha, mode: "soft" })
+                                }
+                              >
+                                Reset {currentBranch} (Soft)
+                              </MenuItem>
+                              <MenuItem
+                                onClick={() =>
+                                  setConfirmAction({
+                                    kind: "reset",
+                                    sha: commit.sha,
+                                    mode: "mixed",
+                                  })
+                                }
+                              >
+                                Reset {currentBranch} (Mixed)
+                              </MenuItem>
+                              <MenuItem
+                                onClick={() =>
+                                  setConfirmAction({ kind: "reset", sha: commit.sha, mode: "hard" })
+                                }
+                              >
+                                Reset {currentBranch} (Hard)
+                              </MenuItem>
+                              <MenuSeparator />
+                              <MenuItem onClick={() => copyText(commit.sha, "commit SHA")}>
+                                Copy full SHA
+                              </MenuItem>
+                            </MenuPopup>
+                          </Menu>
+                        </div>
+                      );
+                    })}
+                  </div>
                   {loading && commits.length === 0 ? (
                     <div className="flex items-center justify-center gap-2 p-6 text-xs text-muted-foreground">
                       <RefreshCwIcon className="size-3.5 animate-spin" />

@@ -697,7 +697,7 @@ export async function warmupLsp(input: {
   }
   const existing = inflightWarmups.get(fileKey);
   if (existing) {
-    return existing;
+    return awaitWithAbort(existing, input.signal);
   }
   const promise = (async () => {
     try {
@@ -708,12 +708,8 @@ export async function warmupLsp(input: {
         filePath: input.filePath,
         ...(input.content !== undefined ? { content: input.content } : {}),
       };
-      const result = await postBridge<BridgeLspWarmupResult>(
-        "/api/lsp/warmup",
-        body,
-        25_000,
-        input.signal,
-      );
+      // Detach bridge warmup from caller abort so fast file switches still finish warming cache.
+      const result = await postBridge<BridgeLspWarmupResult>("/api/lsp/warmup", body, 25_000);
       if (result.status === "ready") {
         const entry = { result, expiresAt: Date.now() + WARMUP_CACHE_MS };
         warmedLspCache.set(fileKey, entry);
@@ -729,7 +725,7 @@ export async function warmupLsp(input: {
     }
   })();
   inflightWarmups.set(fileKey, promise);
-  return promise;
+  return awaitWithAbort(promise, input.signal);
 }
 
 export async function fetchLspDefinition(input: {
