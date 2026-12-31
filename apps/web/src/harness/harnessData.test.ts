@@ -8,6 +8,7 @@ import {
   buildSummaryData,
   classifyInboxBucket,
   classifyWorkerColumn,
+  computeHarnessFooterCounts,
   filterInboxEntries,
   formatRelativeTime,
   getGreeting,
@@ -683,5 +684,189 @@ describe("resolveHarnessPullRequestRef", () => {
       url: "https://github.com/knittotextile/kat-backend-inhouse/pull/156",
       label: "#156",
     });
+  });
+});
+
+describe("computeHarnessFooterCounts", () => {
+  type FooterShell = Parameters<typeof computeHarnessFooterCounts>[0]["shells"][number];
+  const envId = EnvironmentId.make("env-1");
+  const projectId = ProjectId.make("proj-1");
+
+  function makeShell(id: string, overrides: Partial<FooterShell> = {}): FooterShell {
+    const threadId = ThreadId.make(id);
+    return {
+      archivedAt: null,
+      deletedAt: null,
+      environmentId: envId,
+      handoff: null,
+      hasActionableProposedPlan: false,
+      hasPendingApprovals: false,
+      hasPendingUserInput: false,
+      id: threadId,
+      interactionMode: "default",
+      latestRun: null,
+      lineage: {
+        parentThreadId: null,
+        relationshipToParent: null,
+        rootThreadId: threadId,
+      },
+      pendingSubagentRequest: null,
+      projectId,
+      remoteWorking: false,
+      runtime: null,
+      settledAt: null,
+      settledOverride: null,
+      ...overrides,
+    };
+  }
+
+  it("ignores hidden side chats even when unsettled/failed, waiting, proposing a plan, or working", () => {
+    const parentId = ThreadId.make("parent-1");
+    const sideChatBase = {
+      parentThreadId: parentId,
+      relationshipToParent: "fork" as const,
+      rootThreadId: parentId,
+      sideChat: true,
+    };
+    const result = computeHarnessFooterCounts({
+      shells: [
+        makeShell("parent-1"),
+        makeShell("side-failed", {
+          lineage: sideChatBase,
+          latestRun: { status: "failed" } as FooterShell["latestRun"],
+        }),
+        makeShell("side-plan", {
+          lineage: sideChatBase,
+          interactionMode: "plan",
+          hasActionableProposedPlan: true,
+        }),
+        makeShell("side-input", {
+          lineage: sideChatBase,
+          hasPendingUserInput: true,
+        }),
+        makeShell("side-working", {
+          lineage: sideChatBase,
+          remoteWorking: true,
+        }),
+      ],
+      delegatedUnderParent: new Set(),
+      coordinatorKey: null,
+      customItems: [],
+      workflowCount: 0,
+    });
+    expect(result).toEqual({ activeCount: 0, pendingInboxCount: 0 });
+  });
+
+  it("counts a subagent approval only once through its listed parent roll-up", () => {
+    const parentId = ThreadId.make("parent-1");
+    const result = computeHarnessFooterCounts({
+      shells: [
+        makeShell("parent-1", { pendingSubagentRequest: "approval" }),
+        makeShell("sub-1", {
+          lineage: {
+            parentThreadId: parentId,
+            relationshipToParent: "subagent",
+            rootThreadId: parentId,
+          },
+          hasPendingApprovals: true,
+          remoteWorking: true,
+        }),
+      ],
+      delegatedUnderParent: new Set(),
+      coordinatorKey: null,
+      customItems: [],
+      workflowCount: 0,
+    });
+    expect(result).toEqual({ activeCount: 0, pendingInboxCount: 1 });
+  });
+
+  it("excludes workflow steps, delegated-under-parent threads, and departed handoff copies", () => {
+    const parentId = ThreadId.make("parent-1");
+    const continuationId = ThreadId.make("cont-1");
+    const result = computeHarnessFooterCounts({
+      shells: [
+        makeShell("parent-1"),
+        makeShell("wf-step", {
+          lineage: {
+            parentThreadId: parentId,
+            relationshipToParent: null,
+            rootThreadId: parentId,
+            workflowStep: true,
+          },
+          latestRun: { status: "failed" } as FooterShell["latestRun"],
+          remoteWorking: true,
+        }),
+        makeShell("delegated-1", {
+          hasPendingUserInput: true,
+          remoteWorking: true,
+        }),
+        makeShell("departed-1", {
+          hasPendingApprovals: true,
+          handoff: {
+            state: "departed",
+            handoffId: "h1" as never,
+            environmentId: envId,
+            threadId: continuationId,
+            label: "remote",
+          } as never,
+        }),
+        makeShell("cont-1"),
+      ],
+      delegatedUnderParent: new Set([`${envId}\u0000delegated-1`]),
+      coordinatorKey: null,
+      customItems: [],
+      workflowCount: 0,
+    });
+    expect(result).toEqual({ activeCount: 0, pendingInboxCount: 0 });
+  });
+
+  it("counts visible pending items, workflows, undecided decisions, and active workers accurately", () => {
+    const result = computeHarnessFooterCounts({
+      shells: [
+        // Coordinator failed -> NOT counted in pendingInboxCount or activeCount
+        makeShell("coord", {
+          latestRun: { status: "failed" } as FooterShell["latestRun"],
+          remoteWorking: true,
+        }),
+        // Visible unsettled failed worker -> pendingInboxCount +1
+        makeShell("w-failed", {
+          latestRun: { status: "failed" } as FooterShell["latestRun"],
+        }),
+        // Visible settled failed worker -> ignored
+        makeShell("w-settled-failed", {
+          settledAt: "2026-12-30T10:00:00.000Z",
+          latestRun: { status: "failed" } as FooterShell["latestRun"],
+        }),
+        // Visible actionable proposed plan -> pendingInboxCount +1
+        makeShell("w-plan", {
+          interactionMode: "plan",
+          hasActionableProposedPlan: true,
+        }),
+        // Settled proposed plan -> ignored
+        makeShell("w-settled-plan", {
+          interactionMode: "plan",
+          hasActionableProposedPlan: true,
+          settledAt: "2026-12-30T10:00:00.000Z",
+        }),
+        // Working non-coordinator worker -> activeCount +1
+        makeShell("w-working", {
+          remoteWorking: true,
+        }),
+      ],
+      delegatedUnderParent: new Set(),
+      coordinatorKey: `${envId}:coord`,
+      customItems: [
+        // Undecided open decision -> pendingInboxCount +1
+        { status: "open", category: "decision" },
+        // Chosen decision -> ignored
+        { status: "open", category: "decision", chosenOptionKey: "a" },
+        // Non-decision task -> ignored
+        { status: "open", category: "review" },
+        // Done decision -> ignored
+        { status: "done", category: "decision" },
+      ],
+      workflowCount: 1,
+    });
+    expect(result).toEqual({ activeCount: 1, pendingInboxCount: 4 });
   });
 });

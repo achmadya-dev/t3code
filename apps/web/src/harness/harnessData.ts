@@ -4,7 +4,10 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/thread-list";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
-import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import type {
+  EnvironmentProject,
+  EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/shell";
 import { readWorkflowQuestion } from "@t3tools/client-runtime/workflows";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { IssueListEntry } from "@t3tools/contracts/issue";
@@ -1211,18 +1214,46 @@ export function buildSummaryData(input: {
   };
 }
 
-/** Lightweight counts for global sidebar footer badges (no PR/Issues network queries). */
-export function useHarnessFooterCounts() {
-  const shells = useQuietThreadShells();
-  const coordinatorKey = useHarnessStore((state) => state.coordinator?.threadKey ?? null);
-  const customItems = useHarnessStore((state) => state.inboxItems);
-  const workflowEntries = useWorkflowNeedsYouEntries(true);
+type HarnessFooterCountShell = Pick<
+  EnvironmentThreadShell,
+  | "archivedAt"
+  | "deletedAt"
+  | "environmentId"
+  | "handoff"
+  | "hasActionableProposedPlan"
+  | "hasPendingApprovals"
+  | "hasPendingUserInput"
+  | "id"
+  | "interactionMode"
+  | "latestRun"
+  | "lineage"
+  | "pendingGuestMessageCount"
+  | "pendingSubagentRequest"
+  | "projectId"
+  | "remoteWorking"
+  | "runtime"
+  | "settledAt"
+  | "settledOverride"
+>;
+
+export function computeHarnessFooterCounts(input: {
+  readonly shells: readonly HarnessFooterCountShell[];
+  readonly delegatedUnderParent: ReadonlySet<string>;
+  readonly coordinatorKey: string | null;
+  readonly customItems: ReadonlyArray<
+    Pick<HarnessInboxItem, "status" | "category" | "chosenOptionKey">
+  >;
+  readonly workflowCount: number;
+}): { readonly activeCount: number; readonly pendingInboxCount: number } {
+  const visibleShells = filterVisibleThreadListThreads(input.shells, {
+    delegatedUnderParent: input.delegatedUnderParent,
+  });
   let activeCount = 0;
-  let pendingInboxCount = workflowEntries.length;
-  for (const shell of shells) {
-    if (shell.archivedAt || shell.deletedAt) continue;
+  let pendingInboxCount = input.workflowCount;
+  for (const shell of visibleShells) {
+    if (shell.archivedAt !== null || shell.deletedAt !== null) continue;
     const key = scopedThreadKey({ environmentId: shell.environmentId, threadId: shell.id });
-    const isCoordinator = key === coordinatorKey;
+    const isCoordinator = key === input.coordinatorKey;
     const hasPendingApprovals =
       shell.hasPendingApprovals || shell.pendingSubagentRequest === "approval";
     const hasPendingUserInput =
@@ -1242,10 +1273,26 @@ export function useHarnessFooterCounts() {
       activeCount += 1;
     }
   }
-  for (const item of customItems) {
+  for (const item of input.customItems) {
     if (item.status !== "done" && item.category === "decision" && !item.chosenOptionKey) {
       pendingInboxCount += 1;
     }
   }
   return { activeCount, pendingInboxCount };
+}
+
+/** Lightweight counts for global sidebar footer badges (no PR/Issues network queries). */
+export function useHarnessFooterCounts() {
+  const shells = useQuietThreadShells();
+  const delegatedUnderParent = useDelegatedUnderParent();
+  const coordinatorKey = useHarnessStore((state) => state.coordinator?.threadKey ?? null);
+  const customItems = useHarnessStore((state) => state.inboxItems);
+  const workflowEntries = useWorkflowNeedsYouEntries(true);
+  return computeHarnessFooterCounts({
+    shells,
+    delegatedUnderParent,
+    coordinatorKey,
+    customItems,
+    workflowCount: workflowEntries.length,
+  });
 }
