@@ -270,11 +270,13 @@ const DEFAULT_BRIDGE_URL = "http://127.0.0.1:47391";
 const BRIDGE_URL_STORAGE_KEY = "t3code:harness-bridge-url";
 const HEALTH_CACHE_MS = 15_000;
 const WARMUP_CACHE_MS = 5 * 60_000;
+const WARMUP_TIMEOUT_MS = 65_000;
 const LSP_RESULT_CACHE_MS = 30_000;
 const LSP_RESULT_CACHE_MAX = 150;
 const GIT_CACHE_MAX = 40;
 
 let cachedHealth: { readonly value: BridgeHealth | null; readonly expiresAt: number } | null = null;
+let inflightHealth: Promise<BridgeHealth | null> | null = null;
 const gitOverviewCache = new Map<string, BridgeGitOverview>();
 const gitGraphCache = new Map<string, BridgeGitGraphResult>();
 const inflightGitOverview = new Map<string, Promise<BridgeGitOverview>>();
@@ -283,7 +285,10 @@ const warmedLspCache = new Map<
   string,
   { readonly result: BridgeLspWarmupResult; readonly expiresAt: number }
 >();
-const inflightWarmups = new Map<string, Promise<BridgeLspWarmupResult | null>>();
+const inflightWarmups = new Map<
+  string,
+  { readonly content: string | undefined; readonly promise: Promise<BridgeLspWarmupResult | null> }
+>();
 const definitionCache = new Map<
   string,
   { readonly value: BridgeLspDefinitionResult; readonly expiresAt: number }
@@ -328,12 +333,10 @@ function lspLookupCacheKey(input: {
   readonly line: number;
   readonly character: number;
   readonly content?: string | undefined;
-}): string {
-  const contentSig =
-    input.content === undefined
-      ? "disk"
-      : `${input.content.length}:${input.content.slice(0, 32)}:${input.content.slice(-32)}`;
-  return `${input.cwd}|${input.filePath}|${input.line}|${input.character}|${contentSig}`;
+}): string | null {
+  // Unsaved buffers have no revision ID. A same-length edit can change the symbol at the cursor.
+  if (input.content !== undefined) return null;
+  return `${input.cwd}|${input.filePath}|${input.line}|${input.character}`;
 }
 
 export function isLspWarmCached(cwd: string, filePath: string): boolean {
@@ -439,12 +442,28 @@ export function invalidateGitCache(cwd?: string): void {
 
 export function resetBridgeHealthCache(): void {
   cachedHealth = null;
+  inflightHealth = null;
 }
 
 export async function checkBridgeHealth(force = false): Promise<BridgeHealth | null> {
   if (!force && cachedHealth && cachedHealth.expiresAt > Date.now()) {
     return cachedHealth.value;
   }
+  if (inflightHealth) return inflightHealth;
+  const request = fetchBridgeHealth();
+  inflightHealth = request;
+  try {
+    const value = await request;
+    if (inflightHealth === request) {
+      cachedHealth = { value, expiresAt: Date.now() + (value ? HEALTH_CACHE_MS : 4000) };
+    }
+    return value;
+  } finally {
+    if (inflightHealth === request) inflightHealth = null;
+  }
+}
+
+async function fetchBridgeHealth(): Promise<BridgeHealth | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 4500);
   try {
@@ -452,16 +471,10 @@ export async function checkBridgeHealth(force = false): Promise<BridgeHealth | n
       method: "GET",
       signal: controller.signal,
     });
-    if (!res.ok) {
-      cachedHealth = { value: null, expiresAt: Date.now() + HEALTH_CACHE_MS };
-      return null;
-    }
+    if (!res.ok) return null;
     const data = (await res.json()) as BridgeHealth;
-    const value = data?.ok ? data : null;
-    cachedHealth = { value, expiresAt: Date.now() + HEALTH_CACHE_MS };
-    return value;
+    return data?.ok ? data : null;
   } catch {
-    cachedHealth = { value: null, expiresAt: Date.now() + 4000 };
     return null;
   } finally {
     clearTimeout(timer);
@@ -696,8 +709,8 @@ export async function warmupLsp(input: {
     }
   }
   const existing = inflightWarmups.get(fileKey);
-  if (existing) {
-    return awaitWithAbort(existing, input.signal);
+  if (existing && existing.content === input.content) {
+    return awaitWithAbort(existing.promise, input.signal).catch(() => null);
   }
   const promise = (async () => {
     try {
@@ -709,23 +722,32 @@ export async function warmupLsp(input: {
         ...(input.content !== undefined ? { content: input.content } : {}),
       };
       // Detach bridge warmup from caller abort so fast file switches still finish warming cache.
-      const result = await postBridge<BridgeLspWarmupResult>("/api/lsp/warmup", body, 25_000);
+      const result = await postBridge<BridgeLspWarmupResult>(
+        "/api/lsp/warmup",
+        body,
+        WARMUP_TIMEOUT_MS,
+      );
       if (result.status === "ready") {
         const entry = { result, expiresAt: Date.now() + WARMUP_CACHE_MS };
-        warmedLspCache.set(fileKey, entry);
-        warmedLspCache.set(groupKey, entry);
+        writeBoundedMap(warmedLspCache, fileKey, entry, LSP_RESULT_CACHE_MAX);
+        writeBoundedMap(warmedLspCache, groupKey, entry, LSP_RESULT_CACHE_MAX);
       } else {
-        warmedLspCache.set(fileKey, { result, expiresAt: Date.now() + WARMUP_CACHE_MS });
+        writeBoundedMap(
+          warmedLspCache,
+          fileKey,
+          { result, expiresAt: Date.now() + WARMUP_CACHE_MS },
+          LSP_RESULT_CACHE_MAX,
+        );
       }
       return result;
     } catch {
       return null;
-    } finally {
-      inflightWarmups.delete(fileKey);
     }
-  })();
-  inflightWarmups.set(fileKey, promise);
-  return awaitWithAbort(promise, input.signal);
+  })().finally(() => {
+    if (inflightWarmups.get(fileKey)?.promise === promise) inflightWarmups.delete(fileKey);
+  });
+  inflightWarmups.set(fileKey, { content: input.content, promise });
+  return awaitWithAbort(promise, input.signal).catch(() => null);
 }
 
 export async function fetchLspDefinition(input: {
@@ -737,7 +759,7 @@ export async function fetchLspDefinition(input: {
   readonly signal?: AbortSignal | undefined;
 }): Promise<BridgeLspDefinitionResult | null> {
   const cacheKey = lspLookupCacheKey(input);
-  const cached = readLruCache(definitionCache, cacheKey);
+  const cached = cacheKey === null ? undefined : readLruCache(definitionCache, cacheKey);
   if (cached) return cached;
   const health = await checkBridgeHealth();
   if (!health) return null;
@@ -758,12 +780,17 @@ export async function fetchLspDefinition(input: {
     if (result.engine !== "none") {
       const group = lspExtGroup(input.filePath);
       if (group) {
-        warmedLspCache.set(`${input.cwd}|group:${group}`, {
-          result: { ok: true, engine: result.engine, status: "ready", cached: true },
-          expiresAt: Date.now() + WARMUP_CACHE_MS,
-        });
+        writeBoundedMap(
+          warmedLspCache,
+          `${input.cwd}|group:${group}`,
+          {
+            result: { ok: true, engine: result.engine, status: "ready", cached: true },
+            expiresAt: Date.now() + WARMUP_CACHE_MS,
+          },
+          LSP_RESULT_CACHE_MAX,
+        );
       }
-      writeLruCache(definitionCache, cacheKey, result);
+      if (cacheKey !== null) writeLruCache(definitionCache, cacheKey, result);
     }
     return result;
   } catch {
@@ -780,7 +807,7 @@ export async function fetchLspHover(input: {
   readonly signal?: AbortSignal | undefined;
 }): Promise<BridgeLspHoverResult | null> {
   const cacheKey = lspLookupCacheKey(input);
-  const cached = readLruCache(hoverCache, cacheKey);
+  const cached = cacheKey === null ? undefined : readLruCache(hoverCache, cacheKey);
   if (cached) return cached;
   const health = await checkBridgeHealth();
   if (!health) return null;
@@ -798,7 +825,7 @@ export async function fetchLspHover(input: {
       10_000,
       input.signal,
     );
-    if (result.engine !== "none") {
+    if (result.engine !== "none" && cacheKey !== null) {
       writeLruCache(hoverCache, cacheKey, result);
     }
     return result;
