@@ -1,5 +1,6 @@
 /* oxlint-disable t3code/no-untranslated-copy -- custom agent harness UI */
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useNavigate } from "@tanstack/react-router";
 import * as DateTime from "effect/DateTime";
@@ -27,6 +28,13 @@ import {
   SelectValue,
 } from "../../components/ui/select";
 import { Toggle, ToggleGroup } from "../../components/ui/toggle-group";
+import { useOpenChangeRequestLink } from "../../lib/openPullRequestLink";
+import {
+  INBOX_PANEL_REF,
+  ISSUES_PANEL_REF,
+  KANBAN_PANEL_REF,
+  PULL_REQUESTS_PANEL_REF,
+} from "../../rightPanelStore";
 import { useProjects, useQuietThreadShells, useThreadVisibleTurnItems } from "../../state/entities";
 import {
   buildHandoffNote,
@@ -59,8 +67,20 @@ export interface HarnessWorkerPanelProps {
   readonly threadRef: ScopedThreadRef;
   readonly visible: boolean;
   readonly mode?: "panel" | "modal";
+  readonly panelThreadRef?: ScopedThreadRef | null | undefined;
+  readonly onLinkOpened?: (() => void) | undefined;
   readonly showSwitcher?: boolean;
   readonly onSwitchThreadKey?: ((threadKey: string) => void) | undefined;
+}
+
+function isSentinelPanelRef(ref: ScopedThreadRef | null): boolean {
+  return (
+    ref !== null &&
+    (ref.environmentId === INBOX_PANEL_REF.environmentId ||
+      ref.environmentId === KANBAN_PANEL_REF.environmentId ||
+      ref.environmentId === PULL_REQUESTS_PANEL_REF.environmentId ||
+      ref.environmentId === ISSUES_PANEL_REF.environmentId)
+  );
 }
 
 const tabs = { summary: "Summary", detail: "Details", history: "History" } as const;
@@ -98,10 +118,12 @@ function AccountUsage() {
   );
 }
 
-export function HarnessWorkerPanel({
+export default function HarnessWorkerPanel({
   threadRef,
   visible,
   mode = "panel",
+  panelThreadRef,
+  onLinkOpened,
   showSwitcher = false,
   onSwitchThreadKey,
 }: HarnessWorkerPanelProps) {
@@ -122,6 +144,16 @@ export function HarnessWorkerPanel({
   const projects = useProjects();
   const { allCards, workers, nowMs } = useHarnessWorkers();
   const card = allCards.find((item) => item.threadKey === key);
+  const effectivePanelRef =
+    mode === "panel" ? (panelThreadRef ?? threadRef) : (panelThreadRef ?? null);
+  const markdownThreadRef =
+    effectivePanelRef && !isSentinelPanelRef(effectivePanelRef) ? effectivePanelRef : undefined;
+  const cardProjectId = card?.projectId ? ProjectId.make(card.projectId) : undefined;
+  const openChangeRequestLink = useOpenChangeRequestLink(
+    markdownThreadRef,
+    effectivePanelRef ?? undefined,
+    cardProjectId,
+  );
   const items = useThreadVisibleTurnItems(visible && card ? threadRef : null);
   const brief = items.find((entry) => entry.item.type === "user_message")?.item;
   const latest = items.findLast(
@@ -313,12 +345,8 @@ export function HarnessWorkerPanel({
                   type="button"
                   className="inline-flex items-center gap-1 text-primary hover:underline"
                   onClick={() => {
-                    if (mode === "panel") {
-                      openHarnessPullRequest(navigate, card.linkedPullRequest!, card.ref);
-                    } else {
-                      useHarnessStore.getState().closeOverlay();
-                      openHarnessPullRequest(navigate, card.linkedPullRequest!);
-                    }
+                    if (mode === "modal") onLinkOpened?.();
+                    openHarnessPullRequest(navigate, card.linkedPullRequest!, effectivePanelRef);
                   }}
                 >
                   <PullRequestIcon className="size-3.5" />
@@ -340,6 +368,19 @@ export function HarnessWorkerPanel({
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex items-center gap-1 text-primary hover:underline"
+                onClick={(event) => {
+                  if (
+                    openChangeRequestLink(
+                      event,
+                      card.linkedPullRequestUrl!,
+                      undefined,
+                      card.ref.environmentId,
+                    ) &&
+                    mode === "modal"
+                  ) {
+                    onLinkOpened?.();
+                  }
+                }}
               >
                 {card.linkedPullRequestLabel || "Open PR"}
                 <ExternalLinkIcon className="size-3" />
@@ -364,12 +405,8 @@ export function HarnessWorkerPanel({
                         type="button"
                         className="inline-flex items-center gap-1 rounded border border-border/70 px-1.5 py-0.5 text-2xs text-primary hover:bg-secondary"
                         onClick={() => {
-                          if (mode === "panel") {
-                            openHarnessIssue(navigate, issue, card.ref);
-                          } else {
-                            useHarnessStore.getState().closeOverlay();
-                            openHarnessIssue(navigate, issue);
-                          }
+                          if (mode === "modal") onLinkOpened?.();
+                          openHarnessIssue(navigate, issue, effectivePanelRef);
                         }}
                       />
                     }
@@ -568,7 +605,9 @@ export function HarnessWorkerPanel({
                         text={reportText}
                         cwd={markdownCwd}
                         environmentId={card.ref.environmentId}
-                        threadRef={card.ref}
+                        projectId={cardProjectId}
+                        threadRef={markdownThreadRef}
+                        pullRequestPanelRef={effectivePanelRef ?? undefined}
                         isStreaming={false}
                         headingLevelOffset={3}
                       />
@@ -599,7 +638,9 @@ export function HarnessWorkerPanel({
                           text={brief.text}
                           cwd={markdownCwd}
                           environmentId={card.ref.environmentId}
-                          threadRef={card.ref}
+                          projectId={cardProjectId}
+                          threadRef={markdownThreadRef}
+                          pullRequestPanelRef={effectivePanelRef ?? undefined}
                           isStreaming={false}
                           headingLevelOffset={3}
                         />
@@ -741,7 +782,9 @@ export function HarnessWorkerPanel({
                             text={item.text}
                             cwd={markdownCwd}
                             environmentId={card.ref.environmentId}
-                            threadRef={card.ref}
+                            projectId={cardProjectId}
+                            threadRef={markdownThreadRef}
+                            pullRequestPanelRef={effectivePanelRef ?? undefined}
                             isStreaming={false}
                             headingLevelOffset={4}
                           />
@@ -838,5 +881,3 @@ export function HarnessWorkerPanel({
     </div>
   );
 }
-
-export default HarnessWorkerPanel;

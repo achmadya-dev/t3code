@@ -150,7 +150,7 @@ export interface HarnessInboxEnrichPayload {
   readonly relatedThreadKey?: string | null;
 }
 
-export const MANUAL_DECISION_LOCK_ID = "__manual__";
+const MANUAL_DECISION_LOCK_ID = "__manual__";
 
 export function decisionLockIdForMeta(
   meta: Pick<HarnessWorkerMeta, "parsedFromMessageId"> | null | undefined,
@@ -999,7 +999,7 @@ export async function stopWorkerThreadSession(
   return { ok: true };
 }
 
-export async function sendMessageToThread(
+async function sendMessageToThread(
   targetRef: ScopedThreadRef,
   text: string,
   options?: {
@@ -1685,7 +1685,7 @@ export function applyAssistantItemsToCoordinatorState(
  * 1) Apply fenced ```harness-inbox``` enrichment payloads to local Inbox items.
  * 2) Auto-register threads launched/referenced by the coordinator for sidebar grouping.
  */
-export function useCoordinatorInboxSync(shells?: ReadonlyArray<EnvironmentThreadShell>): void {
+function useCoordinatorInboxSync(shells?: ReadonlyArray<EnvironmentThreadShell>): void {
   const coordinator = useHarnessStore((state) => state.coordinator);
 
   const coordinatorRef: ScopedThreadRef | null = coordinator

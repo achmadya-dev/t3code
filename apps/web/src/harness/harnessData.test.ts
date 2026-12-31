@@ -1,4 +1,6 @@
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import { describe, expect, it } from "vite-plus/test";
 
 import { decisionLockIdForMeta, isParsedDecisionActive } from "./coordinatorBridge";
@@ -12,6 +14,7 @@ import {
   inferWorkerKindAndPhase,
   isActionableProposedPlan,
   isHarnessThreadSettled,
+  resolveHarnessPullRequestRef,
   workflowInboxEntries,
 } from "./harnessData";
 import type { HarnessInboxItem, HarnessWorkerCard, UnifiedInboxEntry } from "./types";
@@ -616,5 +619,69 @@ describe("filterInboxEntries", () => {
         query: "#105",
       }).map((e) => e.key),
     ).toEqual(["pr-review:1"]);
+  });
+});
+
+describe("resolveHarnessPullRequestRef", () => {
+  it("resolves a PR on a scratch / No project thread to the matching repository project", () => {
+    const envId = EnvironmentId.make("env-1");
+    const scratchProjectId = ProjectId.make("scratch");
+    const repoProjectId = ProjectId.make("repo-kat");
+    const projects: EnvironmentProject[] = [
+      {
+        id: scratchProjectId,
+        environmentId: envId,
+        title: "No project",
+        workspaceRoot: "/scratch",
+        repositoryIdentity: null,
+        isScratch: true,
+        defaultModelSelection: null,
+        createdAt: "2026-12-30T00:00:00.000Z" as never,
+        updatedAt: "2026-12-30T00:00:00.000Z" as never,
+        scripts: [],
+      },
+      {
+        id: repoProjectId,
+        environmentId: envId,
+        title: "kat-backend-inhouse",
+        workspaceRoot: "/repos/kat-backend-inhouse",
+        repositoryIdentity: {
+          provider: SourceControlProviderKind.make("github"),
+          canonicalKey: "github.com/knittotextile/kat-backend-inhouse",
+          displayName: "knittotextile/kat-backend-inhouse",
+          locator: {
+            source: "git-remote",
+            remoteName: "origin",
+            remoteUrl: "https://github.com/knittotextile/kat-backend-inhouse.git",
+          },
+        },
+        defaultModelSelection: null,
+        createdAt: "2026-12-30T00:00:00.000Z" as never,
+        updatedAt: "2026-12-30T00:00:00.000Z" as never,
+        scripts: [],
+      },
+    ];
+
+    expect(
+      resolveHarnessPullRequestRef({
+        projects,
+        environmentId: envId,
+        threadProjectId: scratchProjectId,
+        linkedPr: {
+          projectId: scratchProjectId,
+          repository: "knittotextile/kat-backend-inhouse",
+          number: 156,
+          url: "https://github.com/knittotextile/kat-backend-inhouse/pull/156",
+        },
+      }),
+    ).toEqual({
+      environmentId: envId,
+      projectId: repoProjectId,
+      host: "github.com",
+      repository: "knittotextile/kat-backend-inhouse",
+      number: 156,
+      url: "https://github.com/knittotextile/kat-backend-inhouse/pull/156",
+      label: "#156",
+    });
   });
 });

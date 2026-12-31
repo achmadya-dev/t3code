@@ -73,7 +73,7 @@ function normalizeModelSelection(value: unknown): ModelSelection | null {
   return null;
 }
 
-export function normalizeCoordinatorSettings(
+function normalizeCoordinatorSettings(
   partial?: Partial<HarnessCoordinatorSettings> | null,
 ): HarnessCoordinatorSettings {
   const rawGuardrails = partial?.guardrails;
@@ -196,11 +196,15 @@ export interface HarnessStoreState {
   coordinatorChildKeys: Record<string, true>;
   coordinatorGroupOverrides: Record<string, "grouped" | "ungrouped">;
   coordinatorGroupExpanded: boolean;
+  gitGraphDiffStyle: "unified" | "split";
+  gitGraphDiffWrap: boolean;
 
   setCoordinator: (config: HarnessCoordinatorConfig) => void;
   clearCoordinator: () => void;
   setCoordinatorAlias: (alias: string) => void;
   setMaxWorkers: (max: number) => void;
+  setGitGraphDiffStyle: (style: "unified" | "split") => void;
+  setGitGraphDiffWrap: (wrap: boolean) => void;
 
   openOverlay: (overlay: Exclude<HarnessOverlayKind, null>, options?: OpenOverlayOptions) => void;
   closeOverlay: () => void;
@@ -299,6 +303,8 @@ export const useHarnessStore = create<HarnessStoreState>()(
       coordinatorChildKeys: {},
       coordinatorGroupOverrides: {},
       coordinatorGroupExpanded: true,
+      gitGraphDiffStyle: "unified",
+      gitGraphDiffWrap: true,
 
       setCoordinator: (config) =>
         set({
@@ -319,6 +325,8 @@ export const useHarnessStore = create<HarnessStoreState>()(
             },
           };
         }),
+      setGitGraphDiffStyle: (style) => set({ gitGraphDiffStyle: style }),
+      setGitGraphDiffWrap: (wrap) => set({ gitGraphDiffWrap: wrap }),
       setMaxWorkers: (max) =>
         set({
           maxWorkers: Number.isFinite(max) ? Math.min(100, Math.max(1, Math.trunc(max))) : 20,
@@ -476,6 +484,9 @@ export const useHarnessStore = create<HarnessStoreState>()(
           coordinatorChildKeys: saved?.coordinatorChildKeys ?? {},
           coordinatorGroupOverrides: saved?.coordinatorGroupOverrides ?? {},
           coordinatorGroupExpanded: saved?.coordinatorGroupExpanded ?? true,
+          gitGraphDiffStyle: saved?.gitGraphDiffStyle === "split" ? "split" : "unified",
+          gitGraphDiffWrap:
+            typeof saved?.gitGraphDiffWrap === "boolean" ? saved.gitGraphDiffWrap : true,
         };
       },
       partialize: (state) => ({
@@ -491,6 +502,8 @@ export const useHarnessStore = create<HarnessStoreState>()(
         coordinatorChildKeys: state.coordinatorChildKeys,
         coordinatorGroupOverrides: state.coordinatorGroupOverrides,
         coordinatorGroupExpanded: state.coordinatorGroupExpanded,
+        gitGraphDiffStyle: state.gitGraphDiffStyle,
+        gitGraphDiffWrap: state.gitGraphDiffWrap,
       }),
     },
   ),

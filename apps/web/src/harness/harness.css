@@ -714,6 +714,9 @@
   max-width: 12rem;
   flex: 0 1 10rem;
 }
+.harness-inbox-project-select [data-slot="select-trigger"] {
+  min-width: 0;
+}
 .harness-inbox-search {
   flex: 1 1 10rem;
   min-width: 8rem;

@@ -337,7 +337,7 @@ function RepoSwitcher({
   );
 }
 
-export function HarnessGitGraphPanel({
+export default function HarnessGitGraphPanel({
   threadRef,
   visible,
   mode = "panel",
@@ -3070,5 +3070,3 @@ function FallbackGitGraph({
     </div>
   );
 }
-
-export default HarnessGitGraphPanel;

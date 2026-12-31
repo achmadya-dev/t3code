@@ -2,7 +2,9 @@ import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environ
 import { AuthSessionState } from "@t3tools/contracts/auth";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import { RegistryContext } from "@effect/atom-react";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -16,15 +18,21 @@ import { render } from "../../test/render";
 import { SharedTooltipProvider } from "../components/ui/shared-tooltip";
 import { useComposerDraftStore } from "../composerDraftStore";
 import appCss from "../index.css?inline";
+import { INBOX_PANEL_REF, useRightPanelStore } from "../rightPanelStore";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentProjects } from "../state/projects";
-import { environmentServerConfigsAtom } from "../state/server";
+import { environmentServerConfigsAtom, serverEnvironment } from "../state/server";
 import { environmentSession } from "../state/session";
-import { environmentThreadShells, threadEnvironment } from "../state/threads";
+import {
+  environmentThreadDetails,
+  environmentThreadShells,
+  threadEnvironment,
+} from "../state/threads";
 import { makeThreadFixture } from "../test-fixtures";
 import { syncWorkerStatusTagsForMessage } from "./coordinatorBridge";
-import { HarnessInboxPanel } from "./components/HarnessInboxPanel";
-import { HarnessKanbanPanel } from "./components/HarnessKanbanPanel";
+import { GitGraphDiffView } from "./components/GitGraphDiffView";
+import HarnessInboxPanel from "./components/HarnessInboxPanel";
+import HarnessKanbanPanel from "./components/HarnessKanbanPanel";
 import { HarnessOverlayHost } from "./components/HarnessOverlayHost";
 import { HarnessSidebarStrip } from "./components/HarnessSidebarStrip";
 import { ThreadDetailsCoordinatorBoard } from "./components/ThreadDetailsCoordinatorBoard";
@@ -807,4 +815,283 @@ it("includes Thread key and applies optimistic Applying lock when replying to a 
   await expect
     .element(page.getByRole("button", { name: /Check schema migration/ }))
     .not.toBeInTheDocument();
+});
+
+function setupLinkRoutingFixture(stack: DisposableStack, reportText: string) {
+  const initialRightPanel = useRightPanelStore.getState();
+  stack.defer(() => useRightPanelStore.setState(initialRightPanel, true));
+  useRightPanelStore.setState({ byThreadKey: {}, userActionRevisionByThreadKey: {} });
+
+  const workerId = ThreadId.make("link-worker");
+  const workerRef = scopeThreadRef(environmentId, workerId);
+  const repoProject = {
+    id: projectId,
+    environmentId,
+    title: "kat-backend-inhouse",
+    workspaceRoot: "/test/kat-backend-inhouse",
+    repositoryIdentity: {
+      provider: SourceControlProviderKind.make("github"),
+      canonicalKey: "github.com/knittotextile/kat-backend-inhouse",
+      displayName: "knittotextile/kat-backend-inhouse",
+      locator: {
+        source: "git-remote" as const,
+        remoteName: "origin",
+        remoteUrl: "https://github.com/knittotextile/kat-backend-inhouse.git",
+      },
+    },
+    defaultModelSelection: null,
+    createdAt: ready.createdAt,
+    updatedAt: ready.updatedAt,
+    scripts: [],
+  };
+  const prUrl = "https://github.com/knittotextile/kat-backend-inhouse/pull/155";
+  const linkWorker = makeThreadFixture({
+    environmentId,
+    projectId,
+    id: workerId,
+    title: "Cek issue Asana",
+    runtime: {
+      status: "completed",
+      activeRunId: null,
+      providerInstanceId: ProviderInstanceId.make("antigravity"),
+      providerName: "Antigravity",
+      lastError: null,
+      updatedAt: ready.updatedAt,
+    },
+    linkedPullRequest: {
+      projectId,
+      repository: "knittotextile/kat-backend-inhouse",
+      number: 155,
+      url: prUrl,
+    },
+    pullRequests: [
+      {
+        host: "github.com",
+        repository: "knittotextile/kat-backend-inhouse",
+        number: 155,
+        url: prUrl,
+        source: "created",
+        linkedAt: ready.updatedAt,
+        snapshot: null,
+        stack: null,
+      },
+    ],
+  });
+  const serverConfig = {
+    environment: {
+      capabilities: { issues: true, pullRequests: true },
+      platform: { os: "linux" },
+    },
+    availableEditors: [],
+    keybindings: [],
+  };
+  const serverConfigsMap = new Map([[environmentId, serverConfig]]);
+  const originalGet = appAtomRegistry.get.bind(appAtomRegistry);
+  const getSpy = vi.spyOn(appAtomRegistry, "get").mockImplementation((atom) => {
+    if (atom === environmentServerConfigsAtom) return serverConfigsMap as never;
+    if (atom === environmentProjects.projectsAtom) return [repoProject] as never;
+    if (atom === serverEnvironment.configValueAtom(environmentId)) return serverConfig as never;
+    return originalGet(atom);
+  });
+  stack.defer(() => getSpy.mockRestore());
+
+  const turnItem = {
+    item: {
+      id: "assistant-1",
+      type: "assistant_message" as const,
+      text: reportText,
+      streaming: false,
+      updatedAt: DateTime.makeUnsafe("2026-12-31T03:38:00.000Z"),
+    },
+  };
+  const registry = AtomRegistry.make({
+    initialValues: [
+      Atom.initialValue(environmentThreadShells.quietThreadShellsAtom, [linkWorker, ready]),
+      Atom.initialValue(environmentThreadShells.quietThreadShellAtom(workerRef), linkWorker),
+      Atom.initialValue(environmentThreadShells.quietThreadShellAtom(ref), ready),
+      Atom.initialValue(environmentProjects.projectsAtom, [repoProject]),
+      Atom.initialValue(environmentServerConfigsAtom, serverConfigsMap as never),
+      Atom.initialValue(serverEnvironment.configValueAtom(environmentId), serverConfig as never),
+      Atom.initialValue(environmentThreadDetails.visibleTurnItemsAtom(workerRef), [
+        turnItem,
+      ] as never),
+    ],
+  });
+  stack.defer(() => registry.dispose());
+
+  return { registry, workerRef, linkWorker, prUrl };
+}
+
+it("routes PR and Issue links inside Inbox LATEST REPORT and toolbar to the visible Inbox page panel", async () => {
+  using stack = prepare();
+  await using viewport = new AsyncDisposableStack();
+  const { innerWidth, innerHeight } = window;
+  viewport.defer(() => page.viewport(innerWidth, innerHeight));
+  await page.viewport(1280, 760);
+
+  const prUrl = "https://github.com/knittotextile/kat-backend-inhouse/pull/155";
+  const issueUrl = "https://github.com/knittotextile/kat-backend-inhouse/issues/42";
+  const { registry, workerRef } = setupLinkRoutingFixture(
+    stack,
+    `Review [PR #155](${prUrl}) and [Issue #42](${issueUrl}).`,
+  );
+
+  await using _screen = await render(
+    <RegistryContext value={registry}>
+      <SharedTooltipProvider>
+        <div className="flex h-[700px] w-[1240px]">
+          <HarnessInboxPanel mode="page" />
+        </div>
+      </SharedTooltipProvider>
+    </RegistryContext>,
+    { router: "/inbox" },
+  );
+
+  await page.getByRole("button", { name: /Cek issue Asana/ }).click();
+  await page.getByRole("link", { name: "PR #155", exact: true }).click();
+  expect(useRightPanelStore.getState().byThreadKey[scopedThreadKey(INBOX_PANEL_REF)]).toMatchObject(
+    {
+      isOpen: true,
+      surfaces: [
+        expect.objectContaining({
+          kind: "pull-request",
+          repository: "knittotextile/kat-backend-inhouse",
+          number: 155,
+        }),
+      ],
+    },
+  );
+  expect(useRightPanelStore.getState().byThreadKey[scopedThreadKey(workerRef)]).toBeUndefined();
+
+  await page.getByRole("link", { name: "Issue #42", exact: true }).click();
+  expect(
+    useRightPanelStore.getState().byThreadKey[scopedThreadKey(INBOX_PANEL_REF)]?.surfaces,
+  ).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        kind: "issue",
+        scope: "knittotextile/kat-backend-inhouse",
+        key: "42",
+      }),
+    ]),
+  );
+  expect(useRightPanelStore.getState().byThreadKey[scopedThreadKey(workerRef)]).toBeUndefined();
+
+  useRightPanelStore.setState({ byThreadKey: {}, userActionRevisionByThreadKey: {} });
+  await page.getByRole("button", { name: "Open PR #155" }).click();
+  expect(useRightPanelStore.getState().byThreadKey[scopedThreadKey(INBOX_PANEL_REF)]).toMatchObject(
+    {
+      isOpen: true,
+      surfaces: [
+        expect.objectContaining({
+          kind: "pull-request",
+          repository: "knittotextile/kat-backend-inhouse",
+          number: 155,
+        }),
+      ],
+    },
+  );
+});
+
+it("routes PR links inside Inbox panel mode to panelThreadRef rather than the worker thread", async () => {
+  using stack = prepare();
+  await using viewport = new AsyncDisposableStack();
+  const { innerWidth, innerHeight } = window;
+  viewport.defer(() => page.viewport(innerWidth, innerHeight));
+  await page.viewport(1200, 760);
+
+  const prUrl = "https://github.com/knittotextile/kat-backend-inhouse/pull/155";
+  const { registry, workerRef } = setupLinkRoutingFixture(stack, `Review [PR #155](${prUrl}).`);
+
+  await using _screen = await render(
+    <RegistryContext value={registry}>
+      <SharedTooltipProvider>
+        <div className="flex h-[680px] w-[1080px]">
+          <HarnessInboxPanel mode="panel" panelThreadRef={ref} />
+        </div>
+      </SharedTooltipProvider>
+    </RegistryContext>,
+    { router: "/local/coordinator" },
+  );
+
+  await page.getByRole("button", { name: /Cek issue Asana/ }).click();
+  await page.getByRole("link", { name: "PR #155", exact: true }).click();
+  expect(useRightPanelStore.getState().byThreadKey[scopedThreadKey(ref)]).toMatchObject({
+    isOpen: true,
+    surfaces: [
+      expect.objectContaining({
+        kind: "pull-request",
+        repository: "knittotextile/kat-backend-inhouse",
+        number: 155,
+      }),
+    ],
+  });
+  expect(useRightPanelStore.getState().byThreadKey[scopedThreadKey(workerRef)]).toBeUndefined();
+});
+
+it("opens PR links from the worker detail modal into the visible panel and closes the modal", async () => {
+  using stack = prepare();
+  await using viewport = new AsyncDisposableStack();
+  const { innerWidth, innerHeight } = window;
+  viewport.defer(() => page.viewport(innerWidth, innerHeight));
+  await page.viewport(1200, 760);
+
+  const prUrl = "https://github.com/knittotextile/kat-backend-inhouse/pull/155";
+  const { registry, workerRef } = setupLinkRoutingFixture(stack, `Review [PR #155](${prUrl}).`);
+  useHarnessStore.getState().openWorkerSession(scopedThreadKey(workerRef));
+
+  await using _screen = await render(
+    <RegistryContext value={registry}>
+      <SharedTooltipProvider>
+        <HarnessOverlayHost />
+      </SharedTooltipProvider>
+    </RegistryContext>,
+    { router: "/inbox" },
+  );
+
+  await expect.element(page.getByRole("dialog", { name: "Thread detail" })).toBeVisible();
+  await page.getByRole("link", { name: "PR #155", exact: true }).click();
+  await expect.element(page.getByRole("dialog", { name: "Thread detail" })).not.toBeInTheDocument();
+  expect(useRightPanelStore.getState().byThreadKey[scopedThreadKey(INBOX_PANEL_REF)]).toMatchObject(
+    {
+      isOpen: true,
+      surfaces: [
+        expect.objectContaining({
+          kind: "pull-request",
+          repository: "knittotextile/kat-backend-inhouse",
+          number: 155,
+        }),
+      ],
+    },
+  );
+  expect(useRightPanelStore.getState().byThreadKey[scopedThreadKey(workerRef)]).toBeUndefined();
+});
+
+it("persists Git Graph diff Wrap and Unified/Split toggles across remounts", async () => {
+  using _stack = prepare();
+  const patch = "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-old\n+new\n";
+  await using first = await render(
+    <GitGraphDiffView fileName="a.ts" diff={patch} cacheKey="diff-test-1" />,
+  );
+  const wrapBtn = first.getByRole("button", { name: "Wrap" });
+  const splitBtn = first.getByRole("button", { name: "Split" });
+  await expect.element(wrapBtn).toHaveAttribute("aria-pressed", "true");
+  await expect
+    .element(first.getByRole("button", { name: "Unified" }))
+    .toHaveAttribute("aria-pressed", "true");
+  await wrapBtn.click();
+  await splitBtn.click();
+  expect(useHarnessStore.getState().gitGraphDiffWrap).toBe(false);
+  expect(useHarnessStore.getState().gitGraphDiffStyle).toBe("split");
+  await first.unmount();
+
+  await using second = await render(
+    <GitGraphDiffView fileName="a.ts" diff={patch} cacheKey="diff-test-2" />,
+  );
+  await expect
+    .element(second.getByRole("button", { name: "Wrap" }))
+    .toHaveAttribute("aria-pressed", "false");
+  await expect
+    .element(second.getByRole("button", { name: "Split" }))
+    .toHaveAttribute("aria-pressed", "true");
 });

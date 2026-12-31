@@ -1,4 +1,5 @@
 /* oxlint-disable t3code/no-untranslated-copy -- custom agent harness UI */
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useNavigate } from "@tanstack/react-router";
 import {
   CircleCheckIcon,
@@ -25,6 +26,7 @@ import {
 import { Toggle, ToggleGroup } from "../../components/ui/toggle-group";
 import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
 import { isElectron } from "../../env";
+import { KANBAN_PANEL_REF } from "../../rightPanelStore";
 import {
   formatRelativeTime,
   useHarnessWorkers,
@@ -34,6 +36,7 @@ import {
 import { openHarnessIssue, openHarnessPullRequest } from "../harnessLinks";
 import { useHarnessStore } from "../harnessStore";
 import type { HarnessKanbanColumn, HarnessWorkerCard } from "../types";
+import { HarnessPageSidePanel } from "./HarnessPageSidePanel";
 
 const PullRequestIcon = PullRequestGlyph.pullRequest;
 const ALL_PROJECTS_SENTINEL = "__all__";
@@ -65,10 +68,16 @@ const COLUMNS = [
 
 export interface HarnessKanbanPanelProps {
   readonly mode?: "panel" | "page" | undefined;
+  readonly panelThreadRef?: ScopedThreadRef | undefined;
 }
 
-export function HarnessKanbanPanel({ mode = "panel" }: HarnessKanbanPanelProps) {
+export default function HarnessKanbanPanel({
+  mode = "panel",
+  panelThreadRef,
+}: HarnessKanbanPanelProps) {
   const navigate = useNavigate();
+  const activePanelRef: ScopedThreadRef | null =
+    mode === "panel" ? (panelThreadRef ?? null) : KANBAN_PANEL_REF;
   const openSession = useHarnessStore((s) => s.openWorkerSession);
   const openCoordinatorPicker = useHarnessStore((s) => s.openCoordinatorPicker);
   const openSpawnWorker = useHarnessStore((s) => s.openSpawnWorker);
@@ -128,8 +137,15 @@ export function HarnessKanbanPanel({ mode = "panel" }: HarnessKanbanPanelProps) 
     setColumn(null);
   };
 
-  return (
-    <div className="harness-ui harness-panel flex min-h-0 flex-1 flex-col" lang="en">
+  const panelContent = (
+    <div
+      className={
+        mode === "page"
+          ? "harness-ui harness-panel flex min-h-0 min-w-0 flex-1 flex-col"
+          : "harness-ui harness-panel flex min-h-0 flex-1 flex-col"
+      }
+      lang="en"
+    >
       {mode === "page" ? (
         <WorkspacePageHeader
           electron={isElectron}
@@ -386,7 +402,11 @@ export function HarnessKanbanPanel({ mode = "panel" }: HarnessKanbanPanelProps) 
                                 variant="outline"
                                 size="micro"
                                 onClick={() =>
-                                  openHarnessPullRequest(navigate, card.linkedPullRequest!)
+                                  openHarnessPullRequest(
+                                    navigate,
+                                    card.linkedPullRequest!,
+                                    activePanelRef,
+                                  )
                                 }
                               >
                                 <PullRequestIcon className="size-3" />
@@ -399,7 +419,7 @@ export function HarnessKanbanPanel({ mode = "panel" }: HarnessKanbanPanelProps) 
                                 variant="outline"
                                 size="micro"
                                 title={issue.title}
-                                onClick={() => openHarnessIssue(navigate, issue)}
+                                onClick={() => openHarnessIssue(navigate, issue, activePanelRef)}
                               >
                                 <CircleDotIcon className="size-3" />
                                 <span>{issue.displayKey}</span>
@@ -423,6 +443,18 @@ export function HarnessKanbanPanel({ mode = "panel" }: HarnessKanbanPanelProps) 
       )}
     </div>
   );
-}
 
-export default HarnessKanbanPanel;
+  if (mode === "page") {
+    return (
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        {panelContent}
+        <HarnessPageSidePanel
+          panelRef={KANBAN_PANEL_REF}
+          pathname="/kanban"
+          widthStorageKey="t3code:kanban-panel-width"
+        />
+      </div>
+    );
+  }
+  return panelContent;
+}

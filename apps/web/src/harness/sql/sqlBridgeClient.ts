@@ -40,7 +40,7 @@ export class SqlBridgeError extends Schema.TaggedError<SqlBridgeError>()("SqlBri
 }) {}
 
 export const isSqlAuthError = Schema.is(SqlAuthError);
-export const isSqlBridgeError = Schema.is(SqlBridgeError);
+const isSqlBridgeError = Schema.is(SqlBridgeError);
 
 export function getSqlBridgeToken(): string {
   try {

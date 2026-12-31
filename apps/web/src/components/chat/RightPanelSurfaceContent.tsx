@@ -471,7 +471,7 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
     case "harness-worker":
       return (
         <Suspense fallback={null}>
-          <HarnessWorkerPanel threadRef={threadRef} visible={visible} />
+          <HarnessWorkerPanel threadRef={threadRef} panelThreadRef={threadRef} visible={visible} />
         </Suspense>
       );
     case "harness-git-graph":
@@ -483,13 +483,13 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
     case "harness-inbox":
       return (
         <Suspense fallback={null}>
-          <HarnessInboxPanel mode="panel" />
+          <HarnessInboxPanel mode="panel" panelThreadRef={threadRef} />
         </Suspense>
       );
     case "harness-kanban":
       return (
         <Suspense fallback={null}>
-          <HarnessKanbanPanel mode="panel" />
+          <HarnessKanbanPanel mode="panel" panelThreadRef={threadRef} />
         </Suspense>
       );
     case "harness-usage":

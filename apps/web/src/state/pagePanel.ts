@@ -3,7 +3,12 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useLocation } from "@tanstack/react-router";
 import * as Atom from "effect/reactivity/Atom";
 
-import { ISSUES_PANEL_REF, PULL_REQUESTS_PANEL_REF } from "../rightPanelStore";
+import {
+  INBOX_PANEL_REF,
+  ISSUES_PANEL_REF,
+  KANBAN_PANEL_REF,
+  PULL_REQUESTS_PANEL_REF,
+} from "../rightPanelStore";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentSummaries } from "./presentation";
 
@@ -14,10 +19,24 @@ const pullRequestsPanelAtom = Atom.make((get) =>
 const issuesPanelAtom = Atom.make((get) =>
   get(environmentSummaries.issuesSupportedAtom) ? ISSUES_PANEL_REF : null,
 );
+const inboxPanelAtom = Atom.make((get) =>
+  get(environmentSummaries.pullRequestsSupportedAtom) ||
+  get(environmentSummaries.issuesSupportedAtom)
+    ? INBOX_PANEL_REF
+    : null,
+);
+const kanbanPanelAtom = Atom.make((get) =>
+  get(environmentSummaries.pullRequestsSupportedAtom) ||
+  get(environmentSummaries.issuesSupportedAtom)
+    ? KANBAN_PANEL_REF
+    : null,
+);
 
 function pagePanelAtom(pathname: string): Atom.Atom<ScopedThreadRef | null> {
   if (pathname === "/pull-requests") return pullRequestsPanelAtom;
   if (pathname === "/issues") return issuesPanelAtom;
+  if (pathname === "/inbox") return inboxPanelAtom;
+  if (pathname === "/kanban") return kanbanPanelAtom;
   return NO_PANEL_ATOM;
 }
 

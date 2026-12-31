@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { SidebarInset } from "../components/ui/sidebar";
-import { HarnessSqlWorkspace } from "../harness/sql/HarnessSqlWorkspace";
+import HarnessSqlWorkspace from "../harness/sql/HarnessSqlWorkspace";
 
 function SqlRoutePage() {
   return (

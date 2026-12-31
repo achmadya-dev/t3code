@@ -1879,6 +1879,7 @@ function WorkflowAgentCard({
           <ChatMarkdown
             text={start !== null && !all ? start : summary.said}
             cwd={undefined}
+            environmentId={environmentId}
             className="text-sm"
           />
           {start !== null ? (
@@ -2058,7 +2059,12 @@ function WorkflowQuestionCard({
       </p>
       <h3 className="mt-1 text-sm font-semibold break-words">{view.title}</h3>
       {view.body ? (
-        <ChatMarkdown text={view.body} cwd={undefined} className="mt-1 text-sm" />
+        <ChatMarkdown
+          text={view.body}
+          cwd={undefined}
+          environmentId={environmentId}
+          className="mt-1 text-sm"
+        />
       ) : null}
       {view.links.length === 0 ? null : (
         <div className="mt-2 flex flex-wrap items-center gap-2">

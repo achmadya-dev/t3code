@@ -6,7 +6,7 @@ import { Button } from "../../components/ui/button";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { useHarnessStore } from "../harnessStore";
 import { HarnessDialog } from "./HarnessDialog";
-import { HarnessGitGraphPanel } from "./HarnessGitGraphPanel";
+import HarnessGitGraphPanel from "./HarnessGitGraphPanel";
 
 export function HarnessGitGraphModal({
   threadRef,

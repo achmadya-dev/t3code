@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { SidebarInset } from "../components/ui/sidebar";
-import { HarnessKanbanPanel } from "../harness/components/HarnessKanbanPanel";
+import HarnessKanbanPanel from "../harness/components/HarnessKanbanPanel";
 
 function KanbanRoutePage() {
   return (

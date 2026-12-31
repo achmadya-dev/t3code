@@ -425,7 +425,7 @@ export function getCachedGitGraph(input: FetchGitGraphInput): BridgeGitGraphResu
   return gitGraphCache.get(gitGraphCacheKey(input)) ?? null;
 }
 
-export function invalidateGitCache(cwd?: string): void {
+function invalidateGitCache(cwd?: string): void {
   if (!cwd) {
     gitOverviewCache.clear();
     gitGraphCache.clear();

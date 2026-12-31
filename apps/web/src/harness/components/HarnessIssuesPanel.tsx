@@ -1,7 +1,7 @@
 /* oxlint-disable t3code/no-untranslated-copy -- custom agent harness UI */
 import { type EnvironmentId, type ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { ISSUE_LIST_MAX_EXCLUDED_PROJECTS } from "@t3tools/contracts/issue";
+import { ISSUE_LIST_MAX_EXCLUDED_PROJECTS, type IssueInvolvement } from "@t3tools/contracts/issue";
 import { useNavigate } from "@tanstack/react-router";
 import { CircleDotIcon, ExternalLinkIcon, RefreshCwIcon, SearchIcon } from "lucide-react";
 import { useState } from "react";
@@ -21,10 +21,11 @@ export interface HarnessIssuesPanelProps {
   readonly visible: boolean;
 }
 
-export function HarnessIssuesPanel({ threadRef, visible }: HarnessIssuesPanelProps) {
+export default function HarnessIssuesPanel({ threadRef, visible }: HarnessIssuesPanelProps) {
   const navigate = useNavigate();
   const [scope, setScope] = useState<"project" | "all">("project");
   const [stateFilter, setStateFilter] = useState<"open" | "closed">("open");
+  const [involvement, setInvolvement] = useState<IssueInvolvement>("assigned");
   const [query, setQuery] = useState("");
   const workspace = useThreadWorkspace(threadRef);
   const shell = useQuietThreadShell(threadRef);
@@ -58,7 +59,7 @@ export function HarnessIssuesPanel({ threadRef, visible }: HarnessIssuesPanelPro
           hiddenProjects.length > 0 ? hiddenProjects : undefined,
           {
             state: stateFilter,
-            involvement: "all",
+            involvement,
             ...(query.trim() ? { q: query.trim() } : {}),
             limit: 40,
           },
@@ -75,6 +76,7 @@ export function HarnessIssuesPanel({ threadRef, visible }: HarnessIssuesPanelPro
       to: "/issues",
       search: {
         ...base,
+        who: involvement,
         hideProjects: scope === "project" && hiddenProjects.length > 0 ? hiddenProjects : undefined,
       },
     });
@@ -154,6 +156,27 @@ export function HarnessIssuesPanel({ threadRef, visible }: HarnessIssuesPanelPro
             >
               Closed
             </Button>
+            <Button
+              variant={involvement === "assigned" ? "secondary" : "ghost"}
+              size="xs"
+              onClick={() => setInvolvement("assigned")}
+            >
+              Assigned
+            </Button>
+            <Button
+              variant={involvement === "mentioned" ? "secondary" : "ghost"}
+              size="xs"
+              onClick={() => setInvolvement("mentioned")}
+            >
+              Mentioned
+            </Button>
+            <Button
+              variant={involvement === "all" ? "secondary" : "ghost"}
+              size="xs"
+              onClick={() => setInvolvement("all")}
+            >
+              All
+            </Button>
           </div>
           <div className="harness-search">
             <SearchIcon />
@@ -225,5 +248,3 @@ export function HarnessIssuesPanel({ threadRef, visible }: HarnessIssuesPanelPro
     </div>
   );
 }
-
-export default HarnessIssuesPanel;

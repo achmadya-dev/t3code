@@ -25,7 +25,7 @@ export interface GraphLayoutResult {
   readonly maxLanes: number;
 }
 
-export const GRAPH_LANE_COLORS = [
+const GRAPH_LANE_COLORS = [
   "#34d399",
   "#a78bfa",
   "#38bdf8",

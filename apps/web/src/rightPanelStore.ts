@@ -173,13 +173,27 @@ export const ISSUES_PANEL_REF = scopeThreadRef(
   ThreadId.make("issues-panel"),
 );
 
+/** The inbox page's shared session panel for viewing pull requests and issues inline. */
+export const INBOX_PANEL_REF = scopeThreadRef(
+  EnvironmentId.make("inbox-panel"),
+  ThreadId.make("inbox-panel"),
+);
+
+/** The kanban page's shared session panel for viewing pull requests and issues inline. */
+export const KANBAN_PANEL_REF = scopeThreadRef(
+  EnvironmentId.make("kanban-panel"),
+  ThreadId.make("kanban-panel"),
+);
+
 /**
- * The pull-request, issues and workflows pages' shared panels are session
+ * The pull-request, issues, inbox, kanban and workflows pages' shared panels are session
  * state: reopening the app should show the list, not last session's tabs and detail fetches.
  */
 const isPullRequestsPanelKey = (threadKey: string) =>
   threadKey.endsWith(":pull-requests-panel") ||
   threadKey.endsWith(":issues-panel") ||
+  threadKey.endsWith(":inbox-panel") ||
+  threadKey.endsWith(":kanban-panel") ||
   threadKey.endsWith(":workflows-panel");
 
 export interface ThreadRightPanelState {

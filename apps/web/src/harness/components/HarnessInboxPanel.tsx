@@ -3,6 +3,7 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { isWebUrl } from "@t3tools/shared/url";
 import { useNavigate } from "@tanstack/react-router";
@@ -57,7 +58,12 @@ import { Textarea } from "../../components/ui/textarea";
 import { toastManager } from "../../components/ui/toast";
 import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
 import { isElectron } from "../../env";
-import { useRightPanelStore } from "../../rightPanelStore";
+import { canOpenLinksInApp, resolveLinkTarget } from "../../browser/browserLinkTarget";
+import { useOpenLink } from "../../browser/useOpenLink";
+import { useClientSettings } from "../../hooks/useSettings";
+import { useOpenIssueLink } from "../../lib/openIssueLink";
+import { useOpenChangeRequestLink } from "../../lib/openPullRequestLink";
+import { INBOX_PANEL_REF, useRightPanelStore } from "../../rightPanelStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import {
   useProjects,
@@ -65,6 +71,7 @@ import {
   useThreadOutline,
   useThreadVisibleTurnItems,
 } from "../../state/entities";
+import { usePrimaryEnvironmentId } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import {
@@ -97,6 +104,7 @@ import type {
   UnifiedInboxFilter,
 } from "../types";
 import { HarnessMessage, useMessageDraft } from "./HarnessMessage";
+import { HarnessPageSidePanel } from "./HarnessPageSidePanel";
 
 const PullRequestIcon = PullRequestGlyph.pullRequest;
 const NO_PROJECT_SENTINEL = "__none__";
@@ -152,10 +160,16 @@ function isEditableElement(target: EventTarget | null): boolean {
 
 export interface HarnessInboxPanelProps {
   readonly mode?: "panel" | "page" | undefined;
+  readonly panelThreadRef?: ScopedThreadRef | undefined;
 }
 
-export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
+export default function HarnessInboxPanel({
+  mode = "panel",
+  panelThreadRef,
+}: HarnessInboxPanelProps) {
   const navigate = useNavigate();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const linkTargetPreference = useClientSettings((settings) => settings.browserLinkTarget);
   const selectedKey = useHarnessStore((s) => s.selectedInboxKey);
   const select = useHarnessStore((s) => s.setSelectedInboxKey);
   const add = useHarnessStore((s) => s.addInboxItem);
@@ -301,6 +315,25 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
       )
     : undefined;
   const markdownCwd = activeWorkerCard?.worktreePath ?? activeProject?.workspaceRoot ?? undefined;
+  const activePanelRef: ScopedThreadRef | null =
+    mode === "panel" ? (panelThreadRef ?? null) : INBOX_PANEL_REF;
+  const markdownThreadRef: ScopedThreadRef | undefined =
+    mode === "panel" ? panelThreadRef : undefined;
+  const activeEnvironmentId =
+    active?.threadRef?.environmentId ??
+    coordinator?.environmentId ??
+    primaryEnvironmentId ??
+    undefined;
+  const activeProjectId = activeWorkerCard?.projectId
+    ? ProjectId.make(activeWorkerCard.projectId)
+    : undefined;
+  const openChangeRequestLink = useOpenChangeRequestLink(
+    markdownThreadRef,
+    activePanelRef ?? undefined,
+    activeProjectId,
+  );
+  const openIssueLink = useOpenIssueLink(markdownThreadRef, activePanelRef ?? undefined);
+  const openWebLink = useOpenLink(markdownThreadRef);
   const latestAssistant = active?.threadRef
     ? activeThreadItems.findLast(
         (entry) => entry.item.type === "assistant_message" && !entry.item.streaming,
@@ -832,8 +865,15 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
     </div>
   );
 
-  return (
-    <div className="harness-ui harness-panel flex min-h-0 flex-1 flex-col" lang="en">
+  const panelContent = (
+    <div
+      className={
+        mode === "page"
+          ? "harness-ui harness-panel flex min-h-0 min-w-0 flex-1 flex-col"
+          : "harness-ui harness-panel flex min-h-0 flex-1 flex-col"
+      }
+      lang="en"
+    >
       {mode === "page" ? (
         <WorkspacePageHeader
           electron={isElectron}
@@ -940,7 +980,7 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
               ) : null}
             </SharedTooltipTrigger>
             <SharedTooltipTrigger
-              label="Open all issues"
+              label="Open issues assigned to you"
               render={
                 <Button
                   variant="ghost"
@@ -951,6 +991,8 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
                       to: "/issues",
                       search: {
                         ...readIssueListPreferences(),
+                        status: "open",
+                        who: "assigned",
                         hideProjects: undefined,
                       },
                     });
@@ -1160,7 +1202,9 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
                     <Button
                       variant={active.source === "pr-review" ? "default" : "outline"}
                       size="sm"
-                      onClick={() => openHarnessPullRequest(navigate, active.linkedPullRequest!)}
+                      onClick={() =>
+                        openHarnessPullRequest(navigate, active.linkedPullRequest!, activePanelRef)
+                      }
                     >
                       <PullRequestIcon />
                       Open PR {active.linkedPullRequest.label}
@@ -1235,7 +1279,13 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
                       <Button
                         variant="outline"
                         size="xs"
-                        onClick={() => openHarnessPullRequest(navigate, active.linkedPullRequest!)}
+                        onClick={() =>
+                          openHarnessPullRequest(
+                            navigate,
+                            active.linkedPullRequest!,
+                            activePanelRef,
+                          )
+                        }
                       >
                         <PullRequestIcon />
                         Review in T3 Code
@@ -1280,7 +1330,9 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
                       text={latestReportText}
                       cwd={markdownCwd}
                       environmentId={active.threadRef.environmentId}
-                      threadRef={active.threadRef}
+                      projectId={activeProjectId}
+                      threadRef={markdownThreadRef}
+                      pullRequestPanelRef={activePanelRef ?? undefined}
                       isStreaming={false}
                       headingLevelOffset={3}
                     />
@@ -1303,7 +1355,19 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
               ) : null}
 
               {active.context && active.context !== active.ask && active.source !== "pr-review" ? (
-                <p className="whitespace-pre-wrap leading-relaxed">{active.context}</p>
+                <div className="harness-markdown-body">
+                  <ChatMarkdown
+                    text={active.context}
+                    cwd={markdownCwd}
+                    environmentId={activeEnvironmentId}
+                    projectId={activeProjectId}
+                    threadRef={markdownThreadRef}
+                    pullRequestPanelRef={activePanelRef ?? undefined}
+                    lineBreaks
+                    isStreaming={false}
+                    headingLevelOffset={4}
+                  />
+                </div>
               ) : null}
 
               {active.status === "enriching" ? (
@@ -1331,23 +1395,43 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
               {(active.linkedIssues?.length ?? 0) > 0 ? (
                 <div className="flex flex-wrap items-center gap-2">
                   {active.linkedIssues?.map((issue) => (
-                    <SharedTooltipTrigger
+                    <div
                       key={`${issue.tracker}:${issue.scope}:${issue.key}`}
-                      label={issue.title}
-                      disabled={!issue.title}
-                      render={
-                        <Button
-                          variant="outline"
-                          size="xs"
-                          onClick={() => openHarnessIssue(navigate, issue)}
-                        />
-                      }
+                      className="inline-flex items-center gap-1"
                     >
-                      <CircleDotIcon />
-                      <span className="max-w-64 truncate">
-                        {issue.displayKey} · {issue.title}
-                      </span>
-                    </SharedTooltipTrigger>
+                      <SharedTooltipTrigger
+                        label={issue.title}
+                        disabled={!issue.title}
+                        render={
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            onClick={() => openHarnessIssue(navigate, issue, activePanelRef)}
+                          />
+                        }
+                      >
+                        <CircleDotIcon />
+                        <span className="max-w-64 truncate">
+                          {issue.displayKey} · {issue.title}
+                        </span>
+                      </SharedTooltipTrigger>
+                      {isWebUrl(issue.url) ? (
+                        <SharedTooltipTrigger
+                          label={`Open ${issue.displayKey} in browser`}
+                          render={
+                            <a
+                              href={issue.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              aria-label={`Open ${issue.displayKey} in browser`}
+                              className="inline-flex size-7 items-center justify-center rounded-md border border-border text-muted-foreground hover:bg-secondary hover:text-foreground sm:size-6"
+                            />
+                          }
+                        >
+                          <ExternalLinkIcon className="size-3" />
+                        </SharedTooltipTrigger>
+                      ) : null}
+                    </div>
                   ))}
                 </div>
               ) : null}
@@ -1367,6 +1451,27 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
                     href={link.url}
                     target="_blank"
                     rel="noreferrer"
+                    onClick={(event) => {
+                      if (
+                        openChangeRequestLink(event, link.url, undefined, activeEnvironmentId) ||
+                        openIssueLink(event, link.url, activeEnvironmentId)
+                      ) {
+                        return;
+                      }
+                      if (
+                        markdownThreadRef !== undefined &&
+                        resolveLinkTarget({
+                          url: link.url,
+                          event,
+                          preference: linkTargetPreference,
+                          canOpenInApp: canOpenLinksInApp(markdownThreadRef),
+                        }) === "app"
+                      ) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        void openWebLink(link.url, { event });
+                      }
+                    }}
                   >
                     {link.label}
                     <ArrowUpRightIcon />
@@ -1693,6 +1798,18 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
       </Dialog>
     </div>
   );
-}
 
-export default HarnessInboxPanel;
+  if (mode === "page") {
+    return (
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        {panelContent}
+        <HarnessPageSidePanel
+          panelRef={INBOX_PANEL_REF}
+          pathname="/inbox"
+          widthStorageKey="t3code:inbox-panel-width"
+        />
+      </div>
+    );
+  }
+  return panelContent;
+}

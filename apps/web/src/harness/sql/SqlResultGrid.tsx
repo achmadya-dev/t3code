@@ -645,12 +645,12 @@ export function SqlResultGrid({
                 value={filterDraftCol}
                 onValueChange={(val) => setFilterDraftCol(String(val ?? NO_FILTER_COL))}
               >
-                <SelectTrigger size="compact">
+                <SelectTrigger size="compact" aria-label="Filter column">
                   <SelectValue>
                     {filterDraftCol === NO_FILTER_COL ? "\u00A0" : filterDraftCol}
                   </SelectValue>
                 </SelectTrigger>
-                <SelectPopup>
+                <SelectPopup alignItemWithTrigger={false} className="min-w-52 max-w-80">
                   <SelectItem value={NO_FILTER_COL}>No filter</SelectItem>
                   {columns.map((col) => (
                     <SelectItem key={col.name} value={col.name}>
@@ -665,12 +665,12 @@ export function SqlResultGrid({
                 value={filterDraftOp}
                 onValueChange={(val) => setFilterDraftOp((val ?? "=") as SqlFilterOp)}
               >
-                <SelectTrigger size="compact">
+                <SelectTrigger size="compact" aria-label="Filter operator">
                   <SelectValue>
                     {FILTER_OPS.find((op) => op.value === filterDraftOp)?.label ?? filterDraftOp}
                   </SelectValue>
                 </SelectTrigger>
-                <SelectPopup>
+                <SelectPopup alignItemWithTrigger={false}>
                   {FILTER_OPS.map((op) => (
                     <SelectItem key={op.value} value={op.value}>
                       {op.label}
@@ -1080,16 +1080,16 @@ export function SqlResultGrid({
               <span>No primary key: inline editing disabled</span>
             ) : null}
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
             <div data-sql-toolbar-compact-select>
               <Select
                 value={String(pageSize)}
                 onValueChange={(val) => onPageSizeChange?.(Number(val ?? 100))}
               >
-                <SelectTrigger size="compact">
+                <SelectTrigger size="compact" aria-label="Rows per page">
                   <SelectValue>{`${pageSize} / page`}</SelectValue>
                 </SelectTrigger>
-                <SelectPopup>
+                <SelectPopup alignItemWithTrigger={false}>
                   <SelectItem value="100">100 / page</SelectItem>
                   <SelectItem value="500">500 / page</SelectItem>
                 </SelectPopup>

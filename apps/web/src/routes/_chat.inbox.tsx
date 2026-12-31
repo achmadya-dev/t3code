@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { SidebarInset } from "../components/ui/sidebar";
-import { HarnessInboxPanel } from "../harness/components/HarnessInboxPanel";
+import HarnessInboxPanel from "../harness/components/HarnessInboxPanel";
 
 function InboxRoutePage() {
   return (

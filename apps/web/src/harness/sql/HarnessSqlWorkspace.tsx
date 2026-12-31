@@ -711,10 +711,10 @@ function QueryTabPane({
               value={String(maxRows)}
               onValueChange={(val) => onMaxRowsChange(Number(val ?? 500))}
             >
-              <SelectTrigger size="compact">
+              <SelectTrigger size="compact" aria-label="Max rows">
                 <SelectValue>{`Max ${maxRows}`}</SelectValue>
               </SelectTrigger>
-              <SelectPopup>
+              <SelectPopup alignItemWithTrigger={false}>
                 <SelectItem value="100">Max 100</SelectItem>
                 <SelectItem value="500">Max 500</SelectItem>
                 <SelectItem value="1000">Max 1000</SelectItem>
@@ -1103,7 +1103,7 @@ function SqlObjectBrowserSidebar({
   );
 }
 
-export function HarnessSqlWorkspace({ mode = "page" }: HarnessSqlWorkspaceProps) {
+export default function HarnessSqlWorkspace({ mode = "page" }: HarnessSqlWorkspaceProps) {
   const navigate = useNavigate();
 
   const tabs = useSqlWorkspaceStore((s) => s.tabs);
@@ -1497,7 +1497,7 @@ export function HarnessSqlWorkspace({ mode = "page" }: HarnessSqlWorkspaceProps)
 
   const toolbarContent = (
     <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2 [-webkit-app-region:no-drag]">
-      <div className="flex min-w-0 items-center gap-1.5">
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
         <SharedTooltipTrigger
           label={sidebarOpen ? "Hide object browser" : "Show object browser"}
           render={
@@ -1526,14 +1526,14 @@ export function HarnessSqlWorkspace({ mode = "page" }: HarnessSqlWorkspaceProps)
                   setSchemaError(null);
                 }}
               >
-                <SelectTrigger size="compact">
+                <SelectTrigger size="compact" aria-label="Database connection">
                   <SelectValue>
                     {activeConnection
                       ? `${shortDriverTag(activeConnection.driver)} · ${activeConnection.name}`
                       : "No connections"}
                   </SelectValue>
                 </SelectTrigger>
-                <SelectPopup>
+                <SelectPopup alignItemWithTrigger={false} className="min-w-64 max-w-96">
                   {connections.length === 0 ? (
                     <SelectItem value={NO_CONN_VALUE}>No connections</SelectItem>
                   ) : (
@@ -1567,10 +1567,10 @@ export function HarnessSqlWorkspace({ mode = "page" }: HarnessSqlWorkspaceProps)
                     }
                   }}
                 >
-                  <SelectTrigger size="compact">
+                  <SelectTrigger size="compact" aria-label="Database">
                     <SelectValue>{activeDatabase ?? databases[0] ?? "Database"}</SelectValue>
                   </SelectTrigger>
-                  <SelectPopup>
+                  <SelectPopup alignItemWithTrigger={false} className="min-w-48 max-w-80">
                     {databases.map((db) => (
                       <SelectItem key={db} value={db}>
                         {db}
@@ -2141,5 +2141,3 @@ export function HarnessSqlWorkspace({ mode = "page" }: HarnessSqlWorkspaceProps)
     </div>
   );
 }
-
-export default HarnessSqlWorkspace;

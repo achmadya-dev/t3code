@@ -33,7 +33,10 @@ export interface HarnessPullRequestsPanelProps {
 
 const PullRequestIcon = PullRequestGlyph.pullRequest;
 
-export function HarnessPullRequestsPanel({ threadRef, visible }: HarnessPullRequestsPanelProps) {
+export default function HarnessPullRequestsPanel({
+  threadRef,
+  visible,
+}: HarnessPullRequestsPanelProps) {
   const navigate = useNavigate();
   const nowIso = useNowMinute();
   const nowMs = Date.parse(nowIso);
@@ -309,5 +312,3 @@ export function HarnessPullRequestsPanel({ threadRef, visible }: HarnessPullRequ
     </div>
   );
 }
-
-export default HarnessPullRequestsPanel;

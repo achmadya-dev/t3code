@@ -1,7 +1,7 @@
 /* oxlint-disable t3code/no-untranslated-copy -- custom agent harness UI */
 import { MultiFileDiff, PatchDiff } from "@pierre/diffs/react";
 import { Columns2Icon, Rows3Icon, WrapTextIcon } from "lucide-react";
-import { Component, type ReactNode, useState } from "react";
+import { Component, type ReactNode } from "react";
 
 import { DiffWorkerPoolProvider } from "../../components/DiffWorkerPoolProvider";
 import { Button } from "../../components/ui/button";
@@ -9,6 +9,7 @@ import { useRenderedAppearance } from "../../hooks/useTheme";
 import { useDiffThemeName } from "../../lib/diffRendering";
 import { PREFERRED_HIGHLIGHTER } from "../../lib/syntaxHighlighting";
 import { cn } from "../../lib/utils";
+import { useHarnessStore } from "../harnessStore";
 
 type DiffPreviewLine = {
   readonly key: string;
@@ -95,8 +96,10 @@ export function GitGraphDiffView({
   readonly headerLeft?: ReactNode;
   readonly headerActions?: ReactNode;
 }) {
-  const [diffStyle, setDiffStyle] = useState<"unified" | "split">("unified");
-  const [wrapLines, setWrapLines] = useState(true);
+  const diffStyle = useHarnessStore((state) => state.gitGraphDiffStyle);
+  const setDiffStyle = useHarnessStore((state) => state.setGitGraphDiffStyle);
+  const wrapLines = useHarnessStore((state) => state.gitGraphDiffWrap);
+  const setWrapLines = useHarnessStore((state) => state.setGitGraphDiffWrap);
   const resolvedTheme = useRenderedAppearance();
   const diffThemeName = useDiffThemeName(resolvedTheme);
 
@@ -117,7 +120,7 @@ export function GitGraphDiffView({
                 variant={wrapLines ? "secondary" : "ghost"}
                 size="xs"
                 aria-pressed={wrapLines}
-                onClick={() => setWrapLines((v) => !v)}
+                onClick={() => setWrapLines(!wrapLines)}
               >
                 <WrapTextIcon />
                 Wrap
@@ -125,6 +128,7 @@ export function GitGraphDiffView({
               <Button
                 variant={diffStyle === "unified" ? "secondary" : "ghost"}
                 size="xs"
+                aria-pressed={diffStyle === "unified"}
                 onClick={() => setDiffStyle("unified")}
               >
                 <Rows3Icon />
@@ -133,6 +137,7 @@ export function GitGraphDiffView({
               <Button
                 variant={diffStyle === "split" ? "secondary" : "ghost"}
                 size="xs"
+                aria-pressed={diffStyle === "split"}
                 onClick={() => setDiffStyle("split")}
               >
                 <Columns2Icon />

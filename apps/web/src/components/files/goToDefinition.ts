@@ -475,10 +475,7 @@ function isTestFile(path: string): boolean {
   return /\.(test|spec)\.[A-Za-z0-9]+$/.test(path) || path.includes("/__tests__/");
 }
 
-export function findLocalDefinitions(
-  symbol: string,
-  sourceText: string,
-): readonly DefinitionMatchInput[] {
+function findLocalDefinitions(symbol: string, sourceText: string): readonly DefinitionMatchInput[] {
   const { exported, general } = buildDefinitionRegexes(symbol);
   const lines = sourceText.split(/\r?\n/);
   const matches: DefinitionMatchInput[] = [];

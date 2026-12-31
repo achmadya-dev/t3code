@@ -1,10 +1,12 @@
 /* oxlint-disable t3code/no-untranslated-copy -- custom agent harness UI */
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/thread-list";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { readWorkflowQuestion } from "@t3tools/client-runtime/workflows";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { IssueListEntry } from "@t3tools/contracts/issue";
 import type { PullRequestListEntry } from "@t3tools/contracts/pullRequest";
 import type { UsageSummaryInput } from "@t3tools/contracts/usage";
@@ -23,7 +25,7 @@ import {
 } from "../state/entities";
 import { useIssueList, type IssueListTarget } from "../state/issues";
 import { environmentPresentations } from "../state/presentation";
-import { usePullRequestList } from "../state/pullRequests";
+import { linkedThreadPullRequestReference, usePullRequestList } from "../state/pullRequests";
 import { serverEnvironment } from "../state/server";
 import { useUsage } from "../state/usage";
 import { isParsedDecisionActive, parseWorkerStatusTags } from "./coordinatorBridge";
@@ -100,8 +102,6 @@ export function formatRelativeTime(iso: string | null | undefined, nowMs: number
   const diffMonth = Math.floor(diffDay / 30);
   return `${diffMonth}mo`;
 }
-
-export const formatIndonesianRelativeTime = formatRelativeTime;
 
 export function formatShortTimestamp(value: string | DateTime.Utc | null | undefined): string {
   if (!value) return "-";
@@ -227,6 +227,42 @@ function statusLabelForColumn(
   return "Done";
 }
 
+export function resolveHarnessPullRequestRef(input: {
+  readonly projects: ReadonlyArray<EnvironmentProject>;
+  readonly environmentId: EnvironmentId;
+  readonly threadProjectId: ProjectId | null;
+  readonly linkedPr: {
+    readonly projectId?: ProjectId | undefined;
+    readonly repository: string;
+    readonly number: number;
+    readonly url: string;
+  };
+  readonly hostHint?: string | undefined;
+}): HarnessPullRequestRef | null {
+  const parsedLink = sourceControlClients.parseChangeRequestUrl(input.linkedPr.url)?.link;
+  const resolvedHost = input.hostHint ?? parsedLink?.authority ?? parsedLink?.host;
+  const fallbackProjectId = input.linkedPr.projectId ?? input.threadProjectId;
+  const matchedRef =
+    resolvedHost !== undefined
+      ? linkedThreadPullRequestReference(input.projects, input.environmentId, fallbackProjectId, {
+          host: resolvedHost,
+          repository: input.linkedPr.repository,
+          number: input.linkedPr.number,
+        })
+      : null;
+  const resolvedProjectId = matchedRef?.projectId ?? fallbackProjectId;
+  if (resolvedProjectId === null) return null;
+  return {
+    environmentId: input.environmentId,
+    projectId: resolvedProjectId,
+    ...(resolvedHost ? { host: resolvedHost } : {}),
+    repository: input.linkedPr.repository,
+    number: input.linkedPr.number,
+    url: input.linkedPr.url,
+    label: `#${input.linkedPr.number}`,
+  };
+}
+
 export function useHarnessWorkers() {
   const nowMs = useHarnessNow();
   const shells = filterVisibleThreadListThreads(useQuietThreadShells(), {
@@ -304,16 +340,19 @@ export function useHarnessWorkers() {
       : undefined;
     const linkedPullRequestLabel = linkedPr ? `#${linkedPr.number}` : null;
     const linkedPullRequestUrl = linkedPr?.url ?? null;
-    const linkedPullRequest: HarnessPullRequestRef | null = linkedPr
-      ? {
+    const linkedPullRequest = linkedPr
+      ? resolveHarnessPullRequestRef({
+          projects,
           environmentId: shell.environmentId,
-          projectId: "projectId" in linkedPr ? linkedPr.projectId : shell.projectId,
-          ...(matchedPrLink?.host ? { host: matchedPrLink.host } : {}),
-          repository: linkedPr.repository,
-          number: linkedPr.number,
-          url: linkedPr.url,
-          label: `#${linkedPr.number}`,
-        }
+          threadProjectId: shell.projectId,
+          linkedPr: {
+            ...("projectId" in linkedPr ? { projectId: linkedPr.projectId } : {}),
+            repository: linkedPr.repository,
+            number: linkedPr.number,
+            url: linkedPr.url,
+          },
+          hostHint: matchedPrLink?.host,
+        })
       : null;
     const linkedIssues: HarnessIssueRef[] = (shell.issues ?? []).map((issue) => ({
       environmentId: shell.environmentId,
@@ -480,7 +519,7 @@ export function workflowInboxEntries(
   });
 }
 
-export function useWorkflowNeedsYouEntries(enabled: boolean): readonly UnifiedInboxEntry[] {
+function useWorkflowNeedsYouEntries(enabled: boolean): readonly UnifiedInboxEntry[] {
   const serverConfigs = useServerConfigs();
   const envIds: EnvironmentId[] = [];
   if (enabled) {
@@ -866,7 +905,7 @@ export function useUnifiedInbox(options: { readonly enabled: boolean }) {
   };
 }
 
-export function useHarnessSourceControlSummary(options: { readonly enabled: boolean }) {
+function useHarnessSourceControlSummary(options: { readonly enabled: boolean }) {
   const nowMs = useHarnessNow();
   const serverConfigs = useServerConfigs();
   const prTargets: Array<{
@@ -889,7 +928,7 @@ export function useHarnessSourceControlSummary(options: { readonly enabled: bool
       if (cfg.environment.capabilities.issues === true) {
         issueTargets.push({
           environmentId,
-          input: { state: "open", limit: 100 },
+          input: { state: "open", involvement: "assigned", limit: 100 },
         });
       }
     }

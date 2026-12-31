@@ -1,11 +1,12 @@
 /* oxlint-disable t3code/no-untranslated-copy -- custom agent harness UI */
-import { useNavigate } from "@tanstack/react-router";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { useLocation, useNavigate } from "@tanstack/react-router";
 import { ArrowUpRightIcon, PanelRightIcon } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useEffectEvent, useRef } from "react";
 
 import { Button } from "../../components/ui/button";
 import { useShownThreadRouteTarget } from "../../hooks/useShownThreadRouteTarget";
-import { useRightPanelStore } from "../../rightPanelStore";
+import { INBOX_PANEL_REF, KANBAN_PANEL_REF, useRightPanelStore } from "../../rightPanelStore";
 import { useQuietThreadShell } from "../../state/entities";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { CoordinatorInboxSyncHost } from "../coordinatorBridge";
@@ -15,10 +16,11 @@ import { HarnessCoordinatorPicker } from "./HarnessCoordinatorPicker";
 import { HarnessDialog } from "./HarnessDialog";
 import { HarnessGitGraphModal } from "./HarnessGitGraphModal";
 import { HarnessSpawnWorkerModal } from "./HarnessSpawnWorkerModal";
-import { HarnessWorkerPanel } from "./HarnessWorkerPanel";
+import HarnessWorkerPanel from "./HarnessWorkerPanel";
 
 export function HarnessOverlayHost() {
   const navigate = useNavigate();
+  const pathname = useLocation({ select: (location) => location.pathname });
   const { shownTarget } = useShownThreadRouteTarget();
   const activeOverlay = useHarnessStore((s) => s.activeOverlay);
   const overlayThreadRef = useHarnessStore((s) => s.overlayThreadRef);
@@ -47,6 +49,15 @@ export function HarnessOverlayHost() {
   const showDetailModal = selectedWorkerSessionKey !== null || activeOverlay === "worker";
   const detailRef =
     selectedWorkerSessionKey !== null ? (selectedWorkerCard?.ref ?? null) : activeRef;
+  const visiblePanelRef =
+    shownTarget?.kind === "server"
+      ? shownTarget.threadRef
+      : pathname === "/inbox"
+        ? INBOX_PANEL_REF
+        : pathname === "/kanban"
+          ? KANBAN_PANEL_REF
+          : null;
+  const visiblePanelKey = visiblePanelRef ? scopedThreadKey(visiblePanelRef) : null;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- bind only the draft the user chose after the server creates its thread
   useEffect(() => {
@@ -63,6 +74,32 @@ export function HarnessOverlayHost() {
     if (selectedWorkerSessionKey !== null) closeWorkerSession();
     else closeOverlay();
   };
+
+  const dismissModalOnNavigation = useEffectEvent(() => {
+    closeDetailModal();
+  });
+  const modalStartPathnameRef = useRef<string | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes the worker modal once a link inside it opens in the visible side panel or navigates away
+  useEffect(() => {
+    if (!showDetailModal) {
+      modalStartPathnameRef.current = null;
+      return;
+    }
+    if (modalStartPathnameRef.current === null) {
+      modalStartPathnameRef.current = pathname;
+    } else if (modalStartPathnameRef.current !== pathname) {
+      dismissModalOnNavigation();
+      return;
+    }
+    if (!visiblePanelRef || !visiblePanelKey) return;
+    const initialRev = useRightPanelStore.getState().getUserActionRevision(visiblePanelRef);
+    return useRightPanelStore.subscribe((state) => {
+      const nextRev = state.userActionRevisionByThreadKey[visiblePanelKey] ?? 0;
+      if (nextRev > initialRev) {
+        dismissModalOnNavigation();
+      }
+    });
+  }, [showDetailModal, visiblePanelKey, visiblePanelRef, pathname]);
 
   const dockDetail = () => {
     if (!detailRef) return;
@@ -114,6 +151,8 @@ export function HarnessOverlayHost() {
           {detailRef ? (
             <HarnessWorkerPanel
               threadRef={detailRef}
+              panelThreadRef={visiblePanelRef}
+              onLinkOpened={closeDetailModal}
               visible
               mode="modal"
               showSwitcher={selectedWorkerSessionKey !== null}
