@@ -1,0 +1,593 @@
+:root {
+  --sql-kw: #0550ae;
+  --sql-str: #0a7f5a;
+  --sql-num: #953800;
+  --sql-comment: #6e7781;
+  --sql-ident: var(--foreground);
+  --sql-op: #57606a;
+  --sql-type: #8250df;
+  --sql-env-local: color-mix(in srgb, var(--muted-foreground) 16%, transparent);
+  --sql-env-local-fg: var(--muted-foreground);
+  --sql-env-dev: color-mix(in srgb, var(--info) 16%, transparent);
+  --sql-env-dev-fg: var(--info-foreground);
+  --sql-env-staging: color-mix(in srgb, var(--warning) 18%, transparent);
+  --sql-env-staging-fg: var(--warning-foreground);
+  --sql-env-prod: color-mix(in srgb, var(--error) 18%, transparent);
+  --sql-env-prod-fg: var(--error-foreground);
+}
+
+.dark {
+  --sql-kw: #79c0ff;
+  --sql-str: #7ee787;
+  --sql-num: #ffa657;
+  --sql-comment: #8b949e;
+  --sql-ident: var(--foreground);
+  --sql-op: #c9d1d9;
+  --sql-type: #d2a8ff;
+}
+
+[data-sql-root] {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  flex: 1 1 0%;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  overflow: hidden;
+  -webkit-app-region: no-drag;
+}
+
+[data-sql-env-badge] {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 0.25rem;
+  padding: 0.0625rem 0.375rem;
+  font-size: 0.625rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  line-height: 1.3;
+  flex-shrink: 0;
+}
+
+[data-sql-env-badge="local"] {
+  background: var(--sql-env-local);
+  color: var(--sql-env-local-fg);
+}
+
+[data-sql-env-badge="dev"] {
+  background: var(--sql-env-dev);
+  color: var(--sql-env-dev-fg);
+}
+
+[data-sql-env-badge="staging"] {
+  background: var(--sql-env-staging);
+  color: var(--sql-env-staging-fg);
+}
+
+[data-sql-env-badge="prod"] {
+  background: var(--sql-env-prod);
+  color: var(--sql-env-prod-fg);
+}
+
+[data-sql-ro-badge] {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 0.25rem;
+  padding: 0.0625rem 0.3125rem;
+  font-size: 0.625rem;
+  font-weight: 600;
+  line-height: 1.3;
+  border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--border));
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+  color: var(--warning-foreground);
+  flex-shrink: 0;
+}
+
+[data-sql-toolbar-select] {
+  min-width: 11rem;
+  max-width: 17rem;
+}
+
+[data-sql-toolbar-db-select] {
+  min-width: 8.5rem;
+  max-width: 13rem;
+}
+
+[data-sql-toolbar-compact-select] {
+  min-width: 5.75rem;
+  max-width: 8rem;
+}
+
+[data-sql-filter-col-select] {
+  min-width: 9rem;
+  max-width: 13rem;
+}
+
+[data-sql-filter-op-select] {
+  min-width: 7.5rem;
+  max-width: 9.5rem;
+}
+
+[data-sql-body] {
+  display: flex;
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+  position: relative;
+  overflow: hidden;
+}
+
+[data-sql-sidebar] {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  min-height: 0;
+  border-right: 1px solid var(--border);
+  background: var(--card);
+  overflow: hidden;
+}
+
+[data-sql-split-v] {
+  width: 5px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  background: transparent;
+  margin-left: -2px;
+  margin-right: -2px;
+  position: relative;
+  z-index: 10;
+  transition: background-color 120ms ease;
+}
+
+[data-sql-split-v]:hover,
+[data-sql-split-v][data-dragging="true"] {
+  background: color-mix(in srgb, var(--primary) 45%, transparent);
+}
+
+[data-sql-split-h] {
+  height: 5px;
+  flex-shrink: 0;
+  cursor: row-resize;
+  background: var(--border);
+  position: relative;
+  z-index: 10;
+  transition: background-color 120ms ease;
+}
+
+[data-sql-split-h]:hover,
+[data-sql-split-h][data-dragging="true"] {
+  background: color-mix(in srgb, var(--primary) 55%, transparent);
+}
+
+[data-sql-main] {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+[data-sql-tab-strip] {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.25rem 0.5rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-shrink: 0;
+}
+
+[data-sql-tab-strip]::-webkit-scrollbar {
+  display: none;
+}
+
+[data-sql-tab] {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  height: 1.75rem;
+  max-width: 14rem;
+  padding: 0 0.375rem 0 0.5rem;
+  border-radius: 0.375rem;
+  border: 1px solid transparent;
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+  background: transparent;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+[data-sql-tab]:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+[data-sql-tab][data-active="true"] {
+  background: var(--background);
+  border-color: var(--border);
+  color: var(--foreground);
+  font-weight: 500;
+}
+
+[data-sql-editor-shell] {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+  background: var(--background);
+  overflow: hidden;
+}
+
+[data-sql-editor-shell] .cm-editor {
+  height: 100%;
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  background: var(--background);
+  color: var(--foreground);
+}
+
+[data-sql-editor-shell] .cm-editor.cm-focused {
+  outline: none;
+}
+
+[data-sql-editor-shell] .cm-scroller {
+  overflow: auto;
+  font-family: var(--font-mono);
+}
+
+[data-sql-editor-shell] .cm-gutters {
+  background: var(--card);
+  border-right: 1px solid var(--border);
+  color: var(--muted-foreground);
+}
+
+[data-sql-editor-shell] .cm-activeLine {
+  background: color-mix(in srgb, var(--primary) 6%, transparent);
+}
+
+[data-sql-editor-shell] .cm-activeLineGutter {
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  color: var(--foreground);
+}
+
+[data-sql-editor-shell] .cm-tooltip {
+  background: var(--popover);
+  border: 1px solid var(--border);
+  color: var(--popover-foreground);
+  border-radius: 0.375rem;
+  box-shadow: 0 12px 32px -12px rgb(0 0 0 / 45%);
+}
+
+[data-sql-editor-shell] .cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected] {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+
+[data-sql-grid-shell] {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+}
+
+[data-sql-grid-body] {
+  display: flex;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+[data-sql-grid-scroll] {
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  position: relative;
+  background: var(--background);
+}
+
+[data-sql-grid-table] {
+  position: relative;
+  min-width: 100%;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-sql-grid-header] {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+  min-width: max-content;
+}
+
+[data-sql-grid-th] {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-shrink: 0;
+  height: 2rem;
+  padding: 0 0.5rem;
+  border-right: 1px solid var(--border);
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--foreground);
+  user-select: none;
+  background: var(--card);
+}
+
+[data-sql-grid-th][data-sortable="true"] {
+  cursor: pointer;
+}
+
+[data-sql-grid-th][data-sortable="true"]:hover {
+  background: var(--muted);
+}
+
+[data-sql-col-resizer] {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 5px;
+  height: 100%;
+  cursor: col-resize;
+  user-select: none;
+  touch-action: none;
+}
+
+[data-sql-col-resizer]:hover,
+[data-sql-col-resizer][data-resizing="true"] {
+  background: var(--primary);
+}
+
+[data-sql-grid-row] {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  min-width: max-content;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  background: var(--background);
+}
+
+[data-sql-grid-row]:hover {
+  background: color-mix(in srgb, var(--muted) 45%, transparent);
+}
+
+[data-sql-grid-row][data-row-state="inserted"] {
+  background: color-mix(in srgb, var(--success) 12%, var(--background));
+}
+
+[data-sql-grid-row][data-row-state="deleted"] {
+  background: color-mix(in srgb, var(--error) 12%, var(--background));
+  color: var(--muted-foreground);
+  text-decoration: line-through;
+}
+
+[data-sql-grid-row][data-row-state="modified"] {
+  background: color-mix(in srgb, var(--warning) 8%, var(--background));
+}
+
+[data-sql-grid-cell] {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  height: 1.75rem;
+  padding: 0 0.5rem;
+  border-right: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: default;
+}
+
+[data-sql-grid-cell][data-selected="true"] {
+  outline: 1.5px solid var(--primary);
+  outline-offset: -1.5px;
+}
+
+[data-sql-grid-cell][data-dirty="true"] {
+  background: color-mix(in srgb, var(--warning) 22%, transparent);
+}
+
+[data-sql-cell-null] {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 0.3125rem;
+  border-radius: 0.25rem;
+  font-size: 0.625rem;
+  font-style: italic;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  background: var(--muted);
+}
+
+[data-sql-cell-bool] {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 0.3125rem;
+  border-radius: 0.25rem;
+  font-size: 0.625rem;
+  font-weight: 600;
+}
+
+[data-sql-cell-bool="true"] {
+  background: color-mix(in srgb, var(--success) 18%, transparent);
+  color: var(--success-foreground);
+}
+
+[data-sql-cell-bool="false"] {
+  background: color-mix(in srgb, var(--muted-foreground) 18%, transparent);
+  color: var(--muted-foreground);
+}
+
+[data-sql-cell-blob] {
+  color: var(--info-foreground);
+}
+
+[data-sql-cell-json] {
+  color: var(--sql-type);
+}
+
+[data-sql-gutter-cell] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.125rem;
+  width: 3rem;
+  flex-shrink: 0;
+  height: 100%;
+  border-right: 1px solid var(--border);
+  background: var(--card);
+  color: var(--muted-foreground);
+  font-family: var(--font-sans);
+  font-size: 0.6875rem;
+  user-select: none;
+}
+
+[data-sql-inspector] {
+  width: 20rem;
+  max-width: 45%;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--border);
+  background: var(--card);
+  min-height: 0;
+  overflow: hidden;
+}
+
+[data-sql-inspector] [data-slot="textarea"] {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+}
+
+[data-sql-drawer] {
+  width: 22rem;
+  max-width: 48%;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--border);
+  background: var(--card);
+  min-height: 0;
+  overflow: hidden;
+}
+
+[data-sql-tree-row] {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  width: 100%;
+  min-height: 1.625rem;
+  padding: 0.125rem 0.375rem;
+  border-radius: 0.25rem;
+  font-size: 0.75rem;
+  text-align: left;
+  color: var(--foreground);
+}
+
+[data-sql-tree-row]:hover {
+  background: var(--accent);
+}
+
+[data-sql-tree-actions] {
+  display: none;
+  align-items: center;
+  gap: 0.125rem;
+  margin-left: auto;
+}
+
+[data-sql-tree-row]:hover [data-sql-tree-actions],
+[data-sql-tree-row]:focus-within [data-sql-tree-actions] {
+  display: inline-flex;
+}
+
+[data-sql-code-block] {
+  margin: 0;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--card);
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  overflow: auto;
+  white-space: pre;
+}
+
+[data-sql-inline-input] {
+  width: 100%;
+  height: 1.5rem;
+  padding: 0 0.25rem;
+  border: 1px solid var(--primary);
+  border-radius: 0.25rem;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  outline: none;
+}
+
+[data-sql-staged-bar] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.375rem 0.625rem;
+  border-top: 1px solid color-mix(in srgb, var(--warning) 45%, var(--border));
+  background: color-mix(in srgb, var(--warning) 10%, var(--card));
+  flex-shrink: 0;
+}
+
+[data-sql-auth-card] {
+  width: 100%;
+  max-width: 34rem;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--card);
+  padding: 1.25rem;
+}
+
+[data-sql-error-banner] {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid color-mix(in srgb, var(--error) 45%, var(--border));
+  background: color-mix(in srgb, var(--error) 10%, var(--background));
+  color: var(--error-foreground);
+  font-size: 0.75rem;
+  flex-shrink: 0;
+}
+
+[data-sql-success-banner] {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.5rem;
+  border: 1px solid color-mix(in srgb, var(--success) 45%, var(--border));
+  background: color-mix(in srgb, var(--success) 10%, var(--background));
+  color: var(--success-foreground);
+  font-size: 0.75rem;
+}

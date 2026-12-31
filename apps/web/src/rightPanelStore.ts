@@ -41,6 +41,7 @@ const RIGHT_PANEL_KINDS = [
   "harness-usage",
   "harness-issues",
   "harness-prs",
+  "harness-sql",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
 
@@ -108,6 +109,7 @@ export type RightPanelSurface =
   | { id: "harness-usage"; kind: "harness-usage" }
   | { id: "harness-issues"; kind: "harness-issues" }
   | { id: "harness-prs"; kind: "harness-prs" }
+  | { id: "harness-sql"; kind: "harness-sql" }
   /**
    * An issue opened in the issues list's shared panel, or beside a thread. Like `pull-request`,
    * the reference lives in the id so several issues can stay open as peer tabs.
@@ -390,6 +392,8 @@ const singletonSurface = (
       return { id: "harness-issues", kind };
     case "harness-prs":
       return { id: "harness-prs", kind };
+    case "harness-sql":
+      return { id: "harness-sql", kind };
     case "device":
       return { id: "device", kind };
   }

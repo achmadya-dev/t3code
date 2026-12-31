@@ -2975,6 +2975,10 @@ export default function ChatView(props: ChatViewProps) {
     if (!activeThreadRef) return;
     useRightPanelStore.getState().open(activeThreadRef, "harness-usage");
   });
+  const addSqlSurfaceStable = useStableCallback(() => {
+    if (!activeThreadRef) return;
+    useRightPanelStore.getState().open(activeThreadRef, "harness-sql");
+  });
   const {
     acknowledgeActiveThreadWoke,
     activeBranchMismatchKey,
@@ -5030,6 +5034,7 @@ export default function ChatView(props: ChatViewProps) {
           onAddInbox={addInboxSurfaceStable}
           onAddKanban={addKanbanSurfaceStable}
           onAddUsage={addUsageSurfaceStable}
+          onAddSql={addSqlSurfaceStable}
           onAddDevice={addDeviceSurfaceStable}
           onAddSubagents={isServerThread ? addSubagentsSurfaceStable : undefined}
           onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
@@ -5046,6 +5051,7 @@ export default function ChatView(props: ChatViewProps) {
           inboxAvailable={activeThreadRef !== null}
           kanbanAvailable={activeThreadRef !== null}
           usageAvailable={activeThreadRef !== null}
+          sqlAvailable={activeThreadRef !== null}
           deviceAvailable={activeThreadRef !== null}
           subagentsAvailable={subagentsSurfaceAvailable}
           subagentsStatus={subagentsTabStatus}

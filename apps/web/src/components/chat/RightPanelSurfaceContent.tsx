@@ -60,6 +60,7 @@ const HarnessIssuesPanel = lazyPanel(() => import("../../harness/components/Harn
 const HarnessPullRequestsPanel = lazyPanel(
   () => import("../../harness/components/HarnessPullRequestsPanel"),
 );
+const HarnessSqlWorkspace = lazyPanel(() => import("../../harness/sql/HarnessSqlWorkspace"));
 const UsagePanelSurface = lazyPanel(async () => ({
   default: (await import("../usage/UsagePage")).UsagePanelSurface,
 }));
@@ -507,6 +508,12 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
       return (
         <Suspense fallback={null}>
           <HarnessPullRequestsPanel threadRef={threadRef} visible={visible} />
+        </Suspense>
+      );
+    case "harness-sql":
+      return (
+        <Suspense fallback={null}>
+          <HarnessSqlWorkspace mode="panel" />
         </Suspense>
       );
     case "files":

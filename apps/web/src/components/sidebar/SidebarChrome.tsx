@@ -2,6 +2,7 @@ import {
   ArrowLeftIcon,
   ChartNoAxesColumnIcon,
   Columns3Icon,
+  DatabaseIcon,
   InboxIcon,
   SettingsIcon,
 } from "lucide-react";
@@ -100,6 +101,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const isOnUtilityPage = isSidebarUtilityPage(pathname);
   const isOnInbox = pathname === "/inbox" || pathname === "/inbox/";
   const isOnKanban = pathname === "/kanban" || pathname === "/kanban/";
+  const isOnSql = pathname === "/sql" || pathname === "/sql/";
   const hasMcpFailures = useAtomValue(hasMcpFailuresAtom);
   const { activeCount, pendingInboxCount } = useHarnessFooterCounts();
   const closeMobileSidebar = () => {
@@ -122,6 +124,10 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const handleUsageClick = () => {
     closeMobileSidebar();
     void navigate({ to: "/usage" });
+  };
+  const handleSqlClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/sql" });
   };
   const handleBackClick = () => {
     closeMobileSidebar();
@@ -193,6 +199,12 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
             icon={<ChartNoAxesColumnIcon />}
             label={gt`Usage & Limits`}
             onClick={handleUsageClick}
+          />
+          <SidebarUtilityItem
+            icon={<DatabaseIcon />}
+            label={gt`SQL Editor`}
+            active={isOnSql}
+            onClick={handleSqlClick}
           />
         </>
       )}

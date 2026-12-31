@@ -49,6 +49,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CpuIcon,
+  DatabaseIcon,
   FileDiff,
   Files,
   Globe2,
@@ -191,6 +192,7 @@ export interface RightPanelTabsProps {
   onAddInbox?: (() => void) | undefined;
   onAddKanban?: (() => void) | undefined;
   onAddUsage?: (() => void) | undefined;
+  onAddSql?: (() => void) | undefined;
   onAddDevice: () => void;
   /** Absent where subagents are not offered (e.g. non-thread pages). */
   onAddSubagents?: (() => void) | undefined;
@@ -209,6 +211,7 @@ export interface RightPanelTabsProps {
   inboxAvailable?: boolean;
   kanbanAvailable?: boolean;
   usageAvailable?: boolean;
+  sqlAvailable?: boolean;
   deviceAvailable: boolean;
   subagentsAvailable?: boolean;
   subagentsStatus?: "approval" | "user_input" | "running" | null | undefined;
@@ -247,6 +250,7 @@ const SURFACE_DISABLED_REASONS = {
   inbox: msg("Inbox is only available from a thread."),
   kanban: msg("Kanban is only available from a thread."),
   usage: msg("Usage is only available from a thread."),
+  sql: msg("SQL Editor is only available from a thread."),
   device: msg("Devices are only available from a thread."),
   subagents: msg("This thread has no subagents yet."),
   sideChat: msg("Side chats start after the first message."),
@@ -282,6 +286,7 @@ const SURFACE_UNAVAILABLE_HINTS = {
   inbox: msg("Available from a thread."),
   kanban: msg("Available from a thread."),
   usage: msg("Available from a thread."),
+  sql: msg("Available from a thread."),
   device: msg("Available from a thread."),
   subagents: msg("No subagents in this thread yet."),
   sideChat: msg("Available after the first message."),
@@ -414,6 +419,7 @@ function RightPanelEmptyState(props: {
   onAddInbox?: (() => void) | undefined;
   onAddKanban?: (() => void) | undefined;
   onAddUsage?: (() => void) | undefined;
+  onAddSql?: (() => void) | undefined;
   onAddDevice: () => void;
   /** Absent where subagents are not offered. */
   onAddSubagents?: (() => void) | undefined;
@@ -432,6 +438,7 @@ function RightPanelEmptyState(props: {
   inboxAvailable: boolean;
   kanbanAvailable: boolean;
   usageAvailable: boolean;
+  sqlAvailable: boolean;
   deviceAvailable: boolean;
   subagentsAvailable: boolean;
   sideChatAvailable: boolean;
@@ -573,6 +580,18 @@ function RightPanelEmptyState(props: {
             available: props.usageAvailable,
             disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.usage),
             onClick: props.onAddUsage,
+          },
+        ]
+      : []),
+    ...(props.onAddSql
+      ? [
+          {
+            label: msg("SQL Editor"),
+            icon: DatabaseIcon,
+            shortcut: "Q",
+            available: props.sqlAvailable,
+            disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.sql),
+            onClick: props.onAddSql,
           },
         ]
       : []),
@@ -826,6 +845,8 @@ function surfaceTitle(
       return resolve(msg("Issues"));
     case "harness-prs":
       return resolve(msg("PRs"));
+    case "harness-sql":
+      return resolve(msg("SQL Editor"));
     case "issue":
       // A git host numbers its issues; a tracker with keys of its own, such as Linear, names them.
       return /^\d+$/.test(surface.key) ? `#${surface.key}` : surface.key;
@@ -965,6 +986,8 @@ function SurfaceIcon({
       return <CircleDotIcon className="size-3 shrink-0" />;
     case "harness-prs":
       return <PullRequestGlyph.pullRequest className="size-3 shrink-0" />;
+    case "harness-sql":
+      return <DatabaseIcon className="size-3 shrink-0" />;
     case "device":
       return surface.target?.platform === "ios" ? (
         <AppleIcon className="size-3 shrink-0" />
@@ -1662,6 +1685,18 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
           },
         ]
       : []),
+    ...(props.onAddSql
+      ? [
+          {
+            label: msg("SQL Editor"),
+            icon: DatabaseIcon,
+            shortcut: "Q",
+            available: props.sqlAvailable === true,
+            disabledReason: messages(SURFACE_DISABLED_REASONS.sql),
+            onClick: props.onAddSql,
+          },
+        ]
+      : []),
     {
       label: msg("Device"),
       icon: Smartphone,
@@ -2249,6 +2284,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             onAddInbox={props.onAddInbox}
             onAddKanban={props.onAddKanban}
             onAddUsage={props.onAddUsage}
+            onAddSql={props.onAddSql}
             onAddDevice={props.onAddDevice}
             onAddSubagents={props.onAddSubagents}
             onAddSideChat={props.onAddSideChat}
@@ -2265,6 +2301,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             inboxAvailable={props.inboxAvailable === true}
             kanbanAvailable={props.kanbanAvailable === true}
             usageAvailable={props.usageAvailable === true}
+            sqlAvailable={props.sqlAvailable === true}
             deviceAvailable={props.deviceAvailable}
             subagentsAvailable={props.subagentsAvailable === true}
             sideChatAvailable={props.sideChatAvailable === true}

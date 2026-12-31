@@ -5,6 +5,12 @@ export interface BridgeHealth {
   readonly gitVersion: string | null;
   readonly tsAvailable: boolean;
   readonly lspBinaries: Readonly<Record<string, string>>;
+  readonly sqlCapabilities?: {
+    readonly postgres: boolean;
+    readonly mysql: boolean;
+    readonly sqlite: boolean;
+    readonly authRequired: boolean;
+  };
 }
 
 export interface BridgeGitFileEntry {
