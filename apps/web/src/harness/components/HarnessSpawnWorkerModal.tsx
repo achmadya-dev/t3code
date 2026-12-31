@@ -1,15 +1,24 @@
 /* oxlint-disable t3code/no-untranslated-copy -- custom agent harness UI */
+import { resolveCheckoutBranch } from "@t3tools/client-runtime/checkout-branch";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { useNavigate } from "@tanstack/react-router";
-import { PlayIcon } from "lucide-react";
+import { ChevronDownIcon, GitBranchIcon, PlayIcon } from "lucide-react";
 import { useState } from "react";
 
+import { BranchPicker, BranchPickerRefItem } from "../../components/BranchPicker";
+import {
+  resolveDefaultWorktreeBaseBranch,
+  sanitizeNewRefName,
+  shouldIncludeBranchPickerItem,
+} from "../../components/BranchToolbar.logic";
 import { ProviderModelPicker } from "../../components/chat/ProviderModelPicker";
 import { TraitsPicker } from "../../components/chat/TraitsPicker";
 import { Button } from "../../components/ui/button";
 import { Checkbox } from "../../components/ui/checkbox";
+import { ComboboxTrigger } from "../../components/ui/combobox";
 import { Input } from "../../components/ui/input";
 import {
   Select,
@@ -24,8 +33,12 @@ import { getCustomModelOptionsByInstance } from "../../modelSelection";
 import { providerInstanceEntriesFor } from "../../providerInstances";
 import { useProjects, useQuietThreadShell, useServerConfigs } from "../../state/entities";
 import { useEnvironmentProvidersIgnoringCheckedAt } from "../../state/environments";
+import { usePaginatedBranches } from "../../state/queries";
+import { useEnvironmentQuery } from "../../state/query";
 import { EMPTY_SERVER_PROVIDERS } from "../../state/server";
+import { vcsEnvironment } from "../../state/vcs";
 import { buildThreadRouteParams } from "../../threadRoutes";
+import { setWorktreeBaseBranch, useWorktreeBaseBranch } from "../../worktreeRepositoryChoiceStore";
 import { buildWorkerSpawnBrief, launchWorkerThread } from "../coordinatorBridge";
 import { useHarnessWorkers } from "../harnessData";
 import { DEFAULT_COORDINATOR, useHarnessStore } from "../harnessStore";
@@ -91,6 +104,10 @@ export function HarnessSpawnWorkerModal({ draft }: { readonly draft: HarnessSpaw
     coordinatorSettings.defaultWorkspaceStrategy === "project-root" ? "project-root" : "worktree",
   );
   const [modelOverride, setModelOverride] = useState<ModelSelection | null>(null);
+  const [branchPickerOpen, setBranchPickerOpen] = useState(false);
+  const [branchQuery, setBranchQuery] = useState("");
+  const [baseBranchOverride, setBaseBranchOverride] = useState<string | null>(null);
+  const [startFromOriginOverride, setStartFromOriginOverride] = useState<boolean | null>(null);
   const [openAfterLaunch, setOpenAfterLaunch] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -105,6 +122,58 @@ export function HarnessSpawnWorkerModal({ draft }: { readonly draft: HarnessSpaw
   const serverSettings =
     (envId ? serverConfigs.get(envId)?.settings : undefined) ?? DEFAULT_SERVER_SETTINGS;
   const unifiedSettings = mergeEnvironmentSettings(serverSettings, clientSettings);
+  const defaultStartFromOrigin = targetProject
+    ? resolveProjectSettings(serverSettings, targetProject.id, targetProject, null).settings
+        .newWorktreesStartFromOrigin
+    : false;
+  const projectStatusQuery = useEnvironmentQuery(
+    workspaceStrategy === "worktree" && envId && targetProject?.workspaceRoot
+      ? vcsEnvironment.status({
+          environmentId: envId,
+          input: { cwd: targetProject.workspaceRoot },
+        })
+      : null,
+  );
+  const branchRefState = usePaginatedBranches({
+    environmentId: envId,
+    cwd: workspaceStrategy === "worktree" ? (targetProject?.workspaceRoot ?? null) : null,
+    query: sanitizeNewRefName(branchQuery.trim()),
+  });
+  const rememberedBaseBranch = useWorktreeBaseBranch(targetProject ?? null);
+  const isGitRepo = projectStatusQuery.data?.isRepo ?? branchRefState.data?.isRepo ?? true;
+  const currentCheckoutBranch = resolveCheckoutBranch(
+    projectStatusQuery.data,
+    branchRefState.refs.find((item) => item.current)?.name ?? null,
+  );
+  const defaultBaseBranch =
+    resolveDefaultWorktreeBaseBranch(branchRefState.refs) ??
+    currentCheckoutBranch ??
+    (rememberedBaseBranch.trim() || null);
+  const activeBaseBranch = baseBranchOverride ?? defaultBaseBranch;
+  const startFromOrigin = startFromOriginOverride ?? defaultStartFromOrigin;
+  const needsBaseBranch = workspaceStrategy === "worktree" && isGitRepo;
+  const branchByName = new Map(branchRefState.refs.map((item) => [item.name, item] as const));
+  const branchPickerItems = branchRefState.refs.map((item) => item.name);
+  const normalizedBranchQuery = branchQuery.trim().toLowerCase();
+  const filteredBranchPickerItems =
+    normalizedBranchQuery.length === 0
+      ? branchPickerItems
+      : branchPickerItems.filter((itemValue) =>
+          shouldIncludeBranchPickerItem({
+            itemValue,
+            normalizedQuery: normalizedBranchQuery,
+            createBranchItemValue: null,
+            checkoutPullRequestItemValue: null,
+          }),
+        );
+  const hasNextBranchPage =
+    branchRefState.data?.nextCursor !== null && branchRefState.data?.nextCursor !== undefined;
+  const selectBaseBranch = (refName: string) => {
+    setBaseBranchOverride(refName);
+    setBranchPickerOpen(false);
+    setBranchQuery("");
+    if (targetProject) setWorktreeBaseBranch(targetProject, refName);
+  };
   const entries = envId
     ? providerInstanceEntriesFor(providers, serverSettings, targetProject?.id ?? null)
     : [];
@@ -138,11 +207,17 @@ export function HarnessSpawnWorkerModal({ draft }: { readonly draft: HarnessSpaw
       : activeWorkerCount >= Math.ceil(maxWorkers * 0.8)
         ? "attention"
         : undefined;
-  const canLaunch = Boolean(targetProject && activeSelection && task.trim() && !busy);
+  const canLaunch = Boolean(
+    targetProject &&
+    activeSelection &&
+    task.trim() &&
+    !busy &&
+    (!needsBaseBranch || activeBaseBranch),
+  );
   const alias = coordinator?.alias ?? DEFAULT_COORDINATOR;
 
   const handleLaunch = async () => {
-    if (!targetProject || !activeSelection || !task.trim() || busy) return;
+    if (!canLaunch || !targetProject || !activeSelection || !task.trim() || busy) return;
     setBusy(true);
     try {
       const brief = buildWorkerSpawnBrief({
@@ -164,6 +239,9 @@ export function HarnessSpawnWorkerModal({ draft }: { readonly draft: HarnessSpaw
         brief,
         modelSelection: activeSelection,
         workspaceStrategy,
+        ...(workspaceStrategy === "worktree"
+          ? { baseBranch: activeBaseBranch, startFromOrigin }
+          : {}),
         ...(draft.inboxItemId ? { inboxItemId: draft.inboxItemId } : {}),
       });
       if (!result.ok) return;
@@ -209,6 +287,9 @@ export function HarnessSpawnWorkerModal({ draft }: { readonly draft: HarnessSpaw
                     if (value) {
                       setSelectedProjectKey(value);
                       setModelOverride(null);
+                      setBaseBranchOverride(null);
+                      setBranchQuery("");
+                      setStartFromOriginOverride(null);
                     }
                   }}
                 >
@@ -254,6 +335,86 @@ export function HarnessSpawnWorkerModal({ draft }: { readonly draft: HarnessSpaw
               </Select>
             </div>
           </div>
+
+          {workspaceStrategy === "worktree" ? (
+            <div>
+              <span className="mb-1 block text-xs font-medium text-muted-foreground">
+                Base branch
+              </span>
+              {!isGitRepo ? (
+                <p className="text-xs text-muted-foreground">
+                  This project is not a Git repository; worker will start in the project root.
+                </p>
+              ) : (
+                <BranchPicker
+                  items={branchPickerItems}
+                  filteredItems={filteredBranchPickerItems}
+                  value={activeBaseBranch}
+                  query={branchQuery}
+                  onQueryChange={setBranchQuery}
+                  open={branchPickerOpen}
+                  onOpenChange={setBranchPickerOpen}
+                  onSelectItem={selectBaseBranch}
+                  hasNextPage={hasNextBranchPage}
+                  isFetchingNextPage={branchRefState.isFetchingNextPage}
+                  onLoadNext={branchRefState.loadNext}
+                  statusText={branchRefState.error ?? null}
+                  isLoadingRefs={branchRefState.isLoadingFirstPage}
+                  originControl={{
+                    checked: startFromOrigin,
+                    onCheckedChange: setStartFromOriginOverride,
+                  }}
+                  popupProps={{
+                    align: "start",
+                    side: "bottom",
+                    className: "flex w-(--anchor-width) flex-col",
+                  }}
+                  renderItem={(itemValue, index) => {
+                    const branchItem = branchByName.get(itemValue);
+                    if (!branchItem) return null;
+                    return (
+                      <BranchPickerRefItem
+                        branch={branchItem}
+                        projectCwd={targetProject?.workspaceRoot ?? null}
+                        index={index}
+                        value={itemValue}
+                        onClick={() => selectBaseBranch(itemValue)}
+                      />
+                    );
+                  }}
+                >
+                  <div className="flex w-full">
+                    <ComboboxTrigger
+                      render={
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="w-full justify-between"
+                        />
+                      }
+                      aria-label="Worker base branch"
+                      disabled={!targetProject}
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <GitBranchIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                        <span className="truncate">
+                          {activeBaseBranch
+                            ? startFromOrigin
+                              ? `${activeBaseBranch} (remote)`
+                              : activeBaseBranch
+                            : branchRefState.isLoadingFirstPage
+                              ? "Loading branches…"
+                              : "Select base branch"}
+                        </span>
+                      </span>
+                      <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    </ComboboxTrigger>
+                  </div>
+                </BranchPicker>
+              )}
+            </div>
+          ) : null}
 
           <div>
             <span className="mb-1 block text-xs font-medium text-muted-foreground">Model</span>

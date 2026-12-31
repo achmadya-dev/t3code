@@ -390,9 +390,7 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
     setBusy(true);
     update(item.id, { status: "enriching" });
     try {
-      const result = await sendInboxMessageToCoordinator(item, buildInboxEnrichPrompt(item), {
-        successTitle: `Sent to ${coordinator.alias}`,
-      });
+      const result = await sendInboxMessageToCoordinator(item, buildInboxEnrichPrompt(item));
       if (result.ok) {
         update(
           item.id,

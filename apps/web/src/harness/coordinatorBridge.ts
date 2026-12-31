@@ -17,7 +17,10 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2ProjectedTurnItem,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
 import { isWebUrl } from "@t3tools/shared/url";
@@ -26,6 +29,7 @@ import { createElement, Fragment, useEffect } from "react";
 
 import { toastManager } from "../components/ui/toast";
 import { newMessageId, newThreadId, randomUUID } from "../lib/utils";
+import { useRightPanelStore } from "../rightPanelStore";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import {
   readEnvironmentServerConfigLoaded,
@@ -37,9 +41,10 @@ import {
   useThreadVisibleTurnItems,
   waitForThreadShell,
 } from "../state/entities";
-import { environmentServerConfigsAtom } from "../state/server";
+import { environmentServerConfigsAtom, serverEnvironment } from "../state/server";
 import { readEnvironmentScope, readEnvironmentScopeDenied } from "../state/session";
 import { environmentThreadDetails, threadEnvironment } from "../state/threads";
+import { readWorktreeBaseBranch } from "../worktreeRepositoryChoiceStore";
 import { extractReferencedThreadIds, resolveCoordinatorChildKeys } from "./coordinatorGrouping";
 import { useHarnessStore } from "./harnessStore";
 import type {
@@ -716,6 +721,49 @@ export function buildWorkerSpawnBrief(input: {
   return lines.join("\n");
 }
 
+export function canDispatchInboxToSideChat(input: {
+  readonly inboxDispatchMode: HarnessCoordinatorSettings["inboxDispatchMode"];
+  readonly supportsSideChats: boolean;
+  readonly coordinatorShell: Pick<
+    EnvironmentThreadShell,
+    "lineage" | "delegatedFrom" | "worktreePath"
+  >;
+  readonly runs: ReadonlyArray<OrchestrationV2Run>;
+}): boolean {
+  return (
+    input.inboxDispatchMode === "side-chat" &&
+    input.supportsSideChats &&
+    input.coordinatorShell.lineage.sideChat !== true &&
+    input.coordinatorShell.lineage.relationshipToParent !== "subagent" &&
+    input.coordinatorShell.delegatedFrom == null &&
+    !orchestrationV2WorktreePending(input.coordinatorShell.worktreePath, input.runs)
+  );
+}
+
+export function buildWorkerLaunchPrepareWorktree(input: {
+  readonly workspaceStrategy: "worktree" | "project-root";
+  readonly workspaceRoot: string;
+  readonly baseBranch?: string | null;
+  readonly fallbackBaseBranch?: string | null;
+  readonly startFromOrigin?: boolean;
+}):
+  | {
+      readonly projectCwd: string;
+      readonly requireWorktree: true;
+      readonly baseBranch?: string;
+      readonly startFromOrigin?: true;
+    }
+  | undefined {
+  if (input.workspaceStrategy !== "worktree") return undefined;
+  const resolvedBaseBranch = input.baseBranch?.trim() || input.fallbackBaseBranch?.trim() || "";
+  return {
+    projectCwd: input.workspaceRoot,
+    requireWorktree: true,
+    ...(resolvedBaseBranch ? { baseBranch: resolvedBaseBranch } : {}),
+    ...(input.startFromOrigin ? { startFromOrigin: true as const } : {}),
+  };
+}
+
 export async function launchWorkerThread(input: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
@@ -725,6 +773,8 @@ export async function launchWorkerThread(input: {
   readonly brief: string;
   readonly modelSelection: ModelSelection;
   readonly workspaceStrategy: "worktree" | "project-root";
+  readonly baseBranch?: string | null;
+  readonly startFromOrigin?: boolean;
   readonly inboxItemId?: string;
 }): Promise<
   | { readonly ok: true; readonly threadRef: ScopedThreadRef; readonly threadKey: string }
@@ -745,6 +795,16 @@ export async function launchWorkerThread(input: {
   const runtimeMode: RuntimeMode = coordinatorShell?.runtimeMode ?? "auto-accept-edits";
   const interactionMode: ProviderInteractionMode =
     coordinatorSettings.delegationMode === "plan-first" ? "plan" : "default";
+  const prepareWorktree = buildWorkerLaunchPrepareWorktree({
+    workspaceStrategy: input.workspaceStrategy,
+    workspaceRoot: input.workspaceRoot,
+    baseBranch: input.baseBranch ?? null,
+    fallbackBaseBranch: readWorktreeBaseBranch({
+      environmentId: input.environmentId,
+      id: input.projectId,
+    }),
+    ...(input.startFromOrigin !== undefined ? { startFromOrigin: input.startFromOrigin } : {}),
+  });
   const threadId = newThreadId();
   const createdAt = new Date().toISOString();
   const title = input.title.trim().slice(0, 80) || "Worker task";
@@ -776,9 +836,7 @@ export async function launchWorkerThread(input: {
             worktreePath: null,
             createdAt,
           },
-          ...(input.workspaceStrategy === "worktree"
-            ? { prepareWorktree: { projectCwd: input.workspaceRoot, requireWorktree: true } }
-            : {}),
+          ...(prepareWorktree ? { prepareWorktree } : {}),
           runSetupScript: true,
         },
         createdAt,
@@ -1077,22 +1135,19 @@ export async function sendInboxMessageToCoordinator(
     return { ok: false, error };
   }
 
-  const serverConfigs = appAtomRegistry.get(environmentServerConfigsAtom);
-  const supportsSideChats =
-    serverConfigs.get(coordinator.environmentId)?.environment.capabilities.sideChats === true;
+  const serverConfig =
+    appAtomRegistry.get(environmentServerConfigsAtom).get(coordinator.environmentId) ??
+    appAtomRegistry.get(serverEnvironment.configValueAtom(coordinator.environmentId));
+  const supportsSideChats = serverConfig?.environment.capabilities.sideChats === true;
   const coordinatorOutline = appAtomRegistry.get(
     environmentThreadDetails.threadOutlineAtom(coordinatorRef),
   );
-  const canUseSideChat =
-    coordinatorSettings.inboxDispatchMode === "side-chat" &&
-    supportsSideChats &&
-    coordinatorShell.lineage.sideChat !== true &&
-    coordinatorShell.lineage.relationshipToParent !== "subagent" &&
-    coordinatorShell.delegatedFrom === undefined &&
-    !orchestrationV2WorktreePending(
-      coordinatorShell.worktreePath,
-      coordinatorOutline?.projection.runs ?? [],
-    );
+  const canUseSideChat = canDispatchInboxToSideChat({
+    inboxDispatchMode: coordinatorSettings.inboxDispatchMode,
+    supportsSideChats,
+    coordinatorShell,
+    runs: coordinatorOutline?.projection.runs ?? [],
+  });
 
   if (canUseSideChat) {
     if (item.sideChatThreadId && item.sideChatEnvironmentId === coordinator.environmentId) {
@@ -1137,44 +1192,88 @@ export async function sendInboxMessageToCoordinator(
       { reportFailure: false },
     );
 
-    if (forkResult._tag === "Success" && (await waitForThreadShell(sideChatRef, 5_000))) {
-      const forkedShell = readThreadShell(sideChatRef);
-      if (forkedShell && forkedShell.archivedAt === null && forkedShell.deletedAt === null) {
-        const contextNote = buildConnectedInboxContextNote(item.id, inboxItems);
-        const finalPrompt = contextNote ? `${trimmed}\n\n${contextNote}` : trimmed;
-        const startResult = await sendMessageToThread(sideChatRef, finalPrompt, {
-          dispatchMode: "start",
-          interactionMode: "default",
-          titleSeed: sideChatTitle,
-          successTitle: options?.successTitle ?? `Running in ${coordinator.alias} side chat`,
-          ...(options?.silentSuccess !== undefined ? { silentSuccess: options.silentSuccess } : {}),
-        });
-        if (!startResult.ok) {
-          void runAtomCommand(
-            appAtomRegistry,
-            threadEnvironment.delete,
-            {
-              environmentId: coordinator.environmentId,
-              input: { threadId: targetThreadId, onlyIfUnused: true },
-            },
-            { reportFailure: false },
-          );
-          return startResult;
-        }
-        useHarnessStore.getState().updateInboxItem(item.id, {
-          sideChatThreadId: targetThreadId,
-          sideChatEnvironmentId: coordinator.environmentId,
-          sideChatMergedRunId: null,
-          sideChatSyncedAt: null,
-        });
-        return { ok: true, mode: "side-chat", sideChatRef };
-      }
+    if (forkResult._tag === "Failure") {
+      const failure = squashAtomCommandFailure(forkResult);
+      const error =
+        failure instanceof Error
+          ? failure.message
+          : typeof failure === "string"
+            ? failure
+            : "Failed to start side chat.";
+      toastManager.add({
+        type: "error",
+        title: "Could not start side chat",
+        description: error,
+      });
+      return { ok: false, error };
     }
+
+    const sideChatReady = await waitForThreadShell(sideChatRef, 8_000);
+    const forkedShell = sideChatReady ? readThreadShell(sideChatRef) : null;
+    if (
+      !sideChatReady ||
+      !forkedShell ||
+      forkedShell.archivedAt !== null ||
+      forkedShell.deletedAt !== null
+    ) {
+      void runAtomCommand(
+        appAtomRegistry,
+        threadEnvironment.delete,
+        {
+          environmentId: coordinator.environmentId,
+          input: { threadId: targetThreadId, onlyIfUnused: true },
+        },
+        { reportFailure: false },
+      );
+      const error = "The side chat was created, but did not become ready in time.";
+      toastManager.add({
+        type: "error",
+        title: "Could not start side chat",
+        description: error,
+      });
+      return { ok: false, error };
+    }
+
+    const contextNote = buildConnectedInboxContextNote(item.id, inboxItems);
+    const finalPrompt = contextNote ? `${trimmed}\n\n${contextNote}` : trimmed;
+    const startResult = await sendMessageToThread(sideChatRef, finalPrompt, {
+      dispatchMode: "start",
+      interactionMode: "default",
+      titleSeed: sideChatTitle,
+      successTitle: options?.successTitle ?? `Running in ${coordinator.alias} side chat`,
+      ...(options?.silentSuccess !== undefined ? { silentSuccess: options.silentSuccess } : {}),
+    });
+    if (!startResult.ok) {
+      void runAtomCommand(
+        appAtomRegistry,
+        threadEnvironment.delete,
+        {
+          environmentId: coordinator.environmentId,
+          input: { threadId: targetThreadId, onlyIfUnused: true },
+        },
+        { reportFailure: false },
+      );
+      return startResult;
+    }
+    useHarnessStore.getState().updateInboxItem(item.id, {
+      sideChatThreadId: targetThreadId,
+      sideChatEnvironmentId: coordinator.environmentId,
+      sideChatMergedRunId: null,
+      sideChatSyncedAt: null,
+    });
+    if (typeof window !== "undefined") {
+      useRightPanelStore.getState().openThread(coordinatorRef, targetThreadId);
+    }
+    return { ok: true, mode: "side-chat", sideChatRef };
   }
 
   const mainResult = await sendMessageToThread(coordinatorRef, trimmed, {
     dispatchMode: "auto",
-    successTitle: options?.successTitle ?? `Sent to ${coordinator.alias}`,
+    successTitle:
+      options?.successTitle ??
+      (coordinatorSettings.inboxDispatchMode === "side-chat"
+        ? `Sent to ${coordinator.alias} (main thread)`
+        : `Sent to ${coordinator.alias}`),
     ...(options?.silentSuccess !== undefined ? { silentSuccess: options.silentSuccess } : {}),
   });
   if (!mainResult.ok) return mainResult;
