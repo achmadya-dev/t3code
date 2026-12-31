@@ -11,15 +11,24 @@ import {
   ArrowUpRightIcon,
   CheckCircle2Icon,
   CheckIcon,
+  ChevronDownIcon,
   ChevronRightIcon,
+  ChevronUpIcon,
   CircleDotIcon,
+  Columns3Icon,
+  ExternalLinkIcon,
+  GitBranchIcon,
+  GitGraphIcon,
   InboxIcon,
   MessageSquareIcon,
   PlayIcon,
   PlusIcon,
   RefreshCwIcon,
+  SearchIcon,
+  SquareIcon,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import ChatMarkdown from "../../components/ChatMarkdown";
 import { readIssueListPreferences } from "../../components/issue/issueListPreferences";
 import { PullRequestGlyph } from "../../components/pullRequest/pullRequestIcons";
 import { readPullRequestListPreferences } from "../../components/pullRequest/pullRequestListPreferences";
@@ -33,11 +42,8 @@ import {
   DialogPopup,
   DialogTitle,
 } from "../../components/ui/dialog";
-import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
-import { isElectron } from "../../env";
 import { Input } from "../../components/ui/input";
 import { Kbd } from "../../components/ui/kbd";
-import { Spinner } from "../../components/ui/spinner";
 import {
   Select,
   SelectItem,
@@ -45,47 +51,103 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../../components/ui/select";
+import { SharedTooltipTrigger } from "../../components/ui/shared-tooltip";
+import { Spinner } from "../../components/ui/spinner";
 import { Textarea } from "../../components/ui/textarea";
 import { toastManager } from "../../components/ui/toast";
+import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
+import { isElectron } from "../../env";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { useProjects, useQuietThreadShell, useThreadOutline } from "../../state/entities";
+import {
+  useProjects,
+  useQuietThreadShell,
+  useThreadOutline,
+  useThreadVisibleTurnItems,
+} from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import {
   buildHandoffNote,
   buildInboxEnrichPrompt,
   buildInboxOptionPrompt,
+  buildPrDelegatePrompt,
+  buildWorkerReportToCoordinatorPrompt,
   decisionLockIdForMeta,
   mergeInboxSideChatToCoordinator,
   sendInboxMessageToCoordinator,
   sendMessageToCoordinator,
+  settleWorkerThread,
+  stopWorkerThreadSession,
 } from "../coordinatorBridge";
 import {
+  classifyInboxBucket,
+  filterInboxEntries,
   formatRelativeTime,
   formatShortTimestamp,
-  useHarnessSourceControlSummary,
   useUnifiedInbox,
 } from "../harnessData";
 import { openHarnessIssue, openHarnessPullRequest } from "../harnessLinks";
 import { DEFAULT_COORDINATOR, useHarnessStore } from "../harnessStore";
-import type { HarnessInboxItem, HarnessInboxOption, UnifiedInboxEntry } from "../types";
+import type {
+  HarnessInboxItem,
+  HarnessInboxOption,
+  UnifiedInboxBucket,
+  UnifiedInboxEntry,
+  UnifiedInboxFilter,
+} from "../types";
 import { HarnessMessage, useMessageDraft } from "./HarnessMessage";
 
 const PullRequestIcon = PullRequestGlyph.pullRequest;
 const NO_PROJECT_SENTINEL = "__none__";
+const ALL_PROJECTS_SENTINEL = "__all__";
 
-function isWaitingEntry(entry: UnifiedInboxEntry): boolean {
-  return entry.source !== "custom" || (entry.category === "decision" && !entry.chosenOptionKey);
+const BUCKET_SECTIONS: ReadonlyArray<{
+  readonly id: UnifiedInboxBucket;
+  readonly label: string;
+  readonly tone?: "critical" | "attention" | "ink";
+}> = [
+  { id: "urgent", label: "Urgent & Blocking", tone: "critical" },
+  { id: "decisions", label: "Decisions & Plans", tone: "attention" },
+  { id: "review", label: "Ready for Review", tone: "ink" },
+  { id: "tasks", label: "Tracked Tasks" },
+];
+
+type EntryTone = "critical" | "attention" | "ink" | "info" | "live" | undefined;
+
+function entryBadge(entry: UnifiedInboxEntry): {
+  readonly label: string;
+  readonly tone: EntryTone;
+} {
+  if (entry.status === "enriching") return { label: "Enriching…", tone: undefined };
+  switch (entry.source) {
+    case "approval":
+      return { label: "Approval", tone: "critical" };
+    case "failed":
+      return { label: "Failed", tone: "critical" };
+    case "question":
+      return { label: "Decision", tone: "attention" };
+    case "workflow":
+      return { label: "Workflow", tone: "attention" };
+    case "review":
+      return { label: "Review", tone: "ink" };
+    case "pr-review":
+      return { label: "PR Review", tone: "info" };
+    case "custom":
+      if (entry.chosenOptionKey) return { label: "Sent", tone: "live" };
+      if (entry.category === "decision") return { label: "Decision", tone: "attention" };
+      return { label: "Task", tone: undefined };
+  }
 }
 
-function badgeLabel(entry: UnifiedInboxEntry): string {
-  if (entry.status === "enriching") return "Enriching…";
-  if (entry.source === "approval") return "Approval";
-  if (entry.source === "workflow") return "Workflow";
-  if (entry.source === "custom" && entry.chosenOptionKey) return "Sent";
-  if (entry.category === "decision" || entry.source !== "custom") return "Decision";
-  return "Task";
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (target.isContentEditable) return true;
+  return Boolean(
+    target.closest("input, textarea, select, [contenteditable='true'], [role='dialog']"),
+  );
 }
 
 export interface HarnessInboxPanelProps {
@@ -100,15 +162,17 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
   const update = useHarnessStore((s) => s.updateInboxItem);
   const done = useHarnessStore((s) => s.markInboxDone);
   const openSpawnWorker = useHarnessStore((s) => s.openSpawnWorker);
+  const openOverlay = useHarnessStore((s) => s.openOverlay);
   const coordinator = useHarnessStore((s) => s.coordinator);
   const coordinatorSettings = useHarnessStore((s) => s.coordinatorSettings);
   const maxWorkers = useHarnessStore((s) => s.maxWorkers);
   const projects = useProjects();
-  const {
-    entries,
-    workerData: { nowMs },
-  } = useUnifiedInbox({ enabled: true });
-  const source = useHarnessSourceControlSummary({ enabled: true });
+  const { entries, workerData, sourceControl } = useUnifiedInbox({ enabled: true });
+  const { nowMs, workers, allCards } = workerData;
+
+  const [filter, setFilter] = useState<UnifiedInboxFilter>("all");
+  const [projectFilter, setProjectFilter] = useState("");
+  const [query, setQuery] = useState("");
   const [showDetail, setShowDetail] = useState(
     () => selectedKey !== null && entries.some((e) => e.key === selectedKey),
   );
@@ -119,18 +183,135 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
   const [busy, setBusy] = useState(false);
   const [choosingKey, setChoosingKey] = useState<string | null>(null);
   const [syncingSideChat, setSyncingSideChat] = useState(false);
+  const [expandedReportKey, setExpandedReportKey] = useState<string | null>(null);
+  const [confirmAction, setConfirmAction] = useState<{
+    readonly key: string;
+    readonly action: "settle" | "stop-settle";
+  } | null>(null);
   const inFlightChoiceIdsRef = useRef<Set<string>>(new Set());
   const inFlightEnrichIdsRef = useRef<Set<string>>(new Set());
 
-  const waitingEntries = entries.filter(isWaitingEntry);
-  const taskEntries = entries.filter((entry) => !isWaitingEntry(entry));
-  const orderedEntries = [...waitingEntries, ...taskEntries];
+  const activeWorkerCount = workers.filter((worker) => !worker.isSettled).length;
+  const capacityTone =
+    activeWorkerCount >= maxWorkers
+      ? "critical"
+      : activeWorkerCount >= Math.ceil(maxWorkers * 0.8)
+        ? "attention"
+        : undefined;
+
+  const projectNames = [
+    ...new Set(
+      entries
+        .map((entry) => entry.projectName)
+        .filter((name): name is string => Boolean(name && name.trim())),
+    ),
+  ].sort();
+  const effectiveProjectFilter = projectNames.includes(projectFilter) ? projectFilter : "";
+
+  const scopedEntries = filterInboxEntries(entries, {
+    filter: "all",
+    project: effectiveProjectFilter,
+    query,
+  });
+  const counts = {
+    all: scopedEntries.length,
+    urgent: 0,
+    decisions: 0,
+    review: 0,
+    "pr-review": 0,
+    tasks: 0,
+  };
+  for (const entry of scopedEntries) {
+    counts[classifyInboxBucket(entry)] += 1;
+    if (entry.source === "pr-review") counts["pr-review"] += 1;
+  }
+
+  const filteredEntries = filterInboxEntries(entries, {
+    filter,
+    project: effectiveProjectFilter,
+    query,
+  });
+  const groupedBuckets: Record<UnifiedInboxBucket, UnifiedInboxEntry[]> = {
+    urgent: [],
+    decisions: [],
+    review: [],
+    tasks: [],
+  };
+  for (const entry of filteredEntries) {
+    groupedBuckets[classifyInboxBucket(entry)].push(entry);
+  }
+  const orderedEntries =
+    filter === "all"
+      ? [
+          ...groupedBuckets.urgent,
+          ...groupedBuckets.decisions,
+          ...groupedBuckets.review,
+          ...groupedBuckets.tasks,
+        ]
+      : filteredEntries;
+
   const active = orderedEntries.find((e) => e.key === selectedKey) ?? orderedEntries[0];
   const message = useMessageDraft(active?.key ?? "");
   const reason = useMessageDraft(active?.key ?? "");
   const selectedItem = useHarnessStore((s) =>
     active?.source === "custom" ? s.inboxItems.find((item) => item.id === active.id) : undefined,
   );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to window keydown for j/k/ArrowDown/ArrowUp inbox triage navigation while mounted
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (composeOpen || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (isEditableElement(event.target)) return;
+      if (orderedEntries.length === 0) return;
+
+      const isNext = event.key === "j" || event.key === "ArrowDown";
+      const isPrev = event.key === "k" || event.key === "ArrowUp";
+      if (!isNext && !isPrev) return;
+
+      event.preventDefault();
+      const currentIndex = active ? orderedEntries.findIndex((e) => e.key === active.key) : -1;
+      const nextIndex = isNext
+        ? currentIndex < 0
+          ? 0
+          : Math.min(orderedEntries.length - 1, currentIndex + 1)
+        : currentIndex <= 0
+          ? 0
+          : currentIndex - 1;
+      const nextEntry = orderedEntries[nextIndex];
+      if (nextEntry) {
+        select(nextEntry.key);
+        setShowDetail(true);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [active, composeOpen, orderedEntries, select]);
+
+  // Fetch visible turn items ONLY for the single selected entry.
+  const activeThreadItems = useThreadVisibleTurnItems(active?.threadRef ?? null);
+  const activeThreadKey = active?.threadRef ? scopedThreadKey(active.threadRef) : null;
+  const activeWorkerCard = activeThreadKey
+    ? allCards.find((card) => card.threadKey === activeThreadKey)
+    : undefined;
+  const activeProject = activeWorkerCard
+    ? projects.find(
+        (p) =>
+          p.environmentId === activeWorkerCard.ref.environmentId &&
+          p.id === activeWorkerCard.projectId,
+      )
+    : undefined;
+  const markdownCwd = activeWorkerCard?.worktreePath ?? activeProject?.workspaceRoot ?? undefined;
+  const latestAssistant = active?.threadRef
+    ? activeThreadItems.findLast(
+        (entry) => entry.item.type === "assistant_message" && !entry.item.streaming,
+      )?.item
+    : undefined;
+  const latestReportText =
+    latestAssistant?.type === "assistant_message" && latestAssistant.text.trim()
+      ? latestAssistant.text
+      : "";
+  const isLongReport = latestReportText.length > 900 || latestReportText.split("\n").length > 22;
+  const reportExpanded = Boolean(active && expandedReportKey === active.key);
 
   const sideChatRef: ScopedThreadRef | null =
     active?.sideChatThreadId && active.sideChatEnvironmentId
@@ -189,6 +370,20 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
     !hasOtherPendingMergeBack,
   );
 
+  const advanceSelection = (currentKey: string) => {
+    const idx = orderedEntries.findIndex((entry) => entry.key === currentKey);
+    const nextEntry =
+      orderedEntries[idx + 1] ?? (idx > 0 ? orderedEntries[idx - 1] : undefined) ?? null;
+    select(nextEntry?.key ?? null);
+    setShowDetail(Boolean(nextEntry));
+  };
+
+  const resetFilters = () => {
+    setFilter("all");
+    setProjectFilter("");
+    setQuery("");
+  };
+
   const enrich = async (item: HarnessInboxItem) => {
     if (!coordinator || busy || inFlightEnrichIdsRef.current.has(item.id)) return;
     inFlightEnrichIdsRef.current.add(item.id);
@@ -225,6 +420,7 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
     setNote("");
     setProject("");
     setComposeOpen(false);
+    setFilter("all");
     setShowDetail(true);
     if (coordinator && coordinatorSettings.autoEnrichInbox) void enrich(created);
     else toastManager.add({ type: "success", title: "Saved to Inbox" });
@@ -243,6 +439,95 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
       handoffFromMessageId: currentMeta?.parsedFromMessageId ?? null,
       lastUserActionAt: now,
       dropped: false,
+    });
+  };
+
+  const clearWorkerDecisionMeta = (threadRef: ScopedThreadRef, dropped: boolean) => {
+    const threadKey = scopedThreadKey(threadRef);
+    const store = useHarnessStore.getState();
+    const currentMeta = store.workerMetaByThreadKey[threadKey];
+    const now = new Date().toISOString();
+    store.setWorkerMeta(threadKey, {
+      decisionHandledForMessageId: decisionLockIdForMeta(currentMeta),
+      handoffStatus: null,
+      handoffNote: null,
+      handoffAt: null,
+      handoffFromMessageId: null,
+      lastUserActionAt: now,
+      dropped,
+    });
+  };
+
+  const settleActiveWorker = async (entry: UnifiedInboxEntry, stopFirst: boolean) => {
+    if (!entry.threadRef || busy || entry.isCoordinator || entry.source === "pr-review") return;
+    const targetAction = stopFirst ? "stop-settle" : "settle";
+    if (confirmAction?.key !== entry.key || confirmAction.action !== targetAction) {
+      setConfirmAction({ key: entry.key, action: targetAction });
+      return;
+    }
+    setBusy(true);
+    try {
+      if (stopFirst) {
+        const stopRes = await stopWorkerThreadSession(entry.threadRef);
+        if (!stopRes.ok) {
+          toastManager.add({
+            type: "error",
+            title: "Could not stop worker session",
+            description: stopRes.error,
+          });
+          return;
+        }
+      }
+      clearWorkerDecisionMeta(entry.threadRef, stopFirst);
+      const settleRes = await settleWorkerThread(entry.threadRef);
+      if (settleRes.ok) {
+        setConfirmAction(null);
+        toastManager.add({
+          type: "success",
+          title: stopFirst ? "Worker stopped & settled" : "Worker settled",
+        });
+        advanceSelection(entry.key);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const spawnWorkerForEntry = (entry: UnifiedInboxEntry) => {
+    if (entry.source === "pr-review" && entry.prMeta) {
+      const pr = entry.prMeta;
+      const brief = [
+        `Review Pull Request ${pr.repository}#${pr.number}: ${entry.title}`,
+        `Branches: ${pr.headBranch} → ${pr.baseBranch}`,
+        pr.authorLogin ? `Author: @${pr.authorLogin}` : "",
+        entry.linkedPullRequest?.url ? `Link: ${entry.linkedPullRequest.url}` : "",
+        "",
+        "Provide a concise code review summary, risks, and recommended actions.",
+      ]
+        .filter(Boolean)
+        .join("\n");
+      openSpawnWorker({
+        title: `Review ${pr.repository}#${pr.number}: ${entry.title}`.slice(0, 80),
+        brief,
+        ...(entry.projectName ? { projectName: entry.projectName } : {}),
+        sourceLabel: `PR Review · ${pr.repository}#${pr.number}`,
+        ...(entry.linkedPullRequest?.url ? { url: entry.linkedPullRequest.url } : {}),
+      });
+      return;
+    }
+
+    const briefParts = [
+      entry.ask && entry.ask !== entry.title ? entry.ask : "",
+      entry.context && entry.context !== entry.ask ? entry.context : "",
+    ].filter(Boolean);
+    const projectHint = selectedItem?.projectName ?? entry.projectName;
+    openSpawnWorker({
+      title: entry.title,
+      brief: briefParts.join("\n\n") || entry.title,
+      ...(projectHint ? { projectName: projectHint } : {}),
+      ...(selectedItem ? { inboxItemId: selectedItem.id } : {}),
+      sourceLabel: `Inbox · ${entry.originLabel}`,
+      ...(entry.links[0]?.url ? { url: entry.links[0].url } : {}),
     });
   };
 
@@ -279,7 +564,7 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
           toastManager.add({ type: "error", title: "Failed to submit workflow answer" });
         else {
           reason.setValue("");
-          setShowDetail(false);
+          advanceSelection(entry.key);
           toastManager.add({ type: "success", title: "Workflow answer submitted" });
         }
       } else if (entry.source === "question" && entry.threadRef) {
@@ -292,8 +577,7 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
         const res = await sendMessageToCoordinator(body);
         if (res.ok) {
           lockQuestionWorkerHandoff(entry.threadRef, `${option.key}) ${option.label}`);
-          select(null);
-          setShowDetail(false);
+          advanceSelection(entry.key);
         }
       } else if (selectedItem) {
         const res = await sendInboxMessageToCoordinator(
@@ -333,6 +617,41 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
     const questionThreadKey = questionThreadRef ? scopedThreadKey(questionThreadRef) : null;
     setBusy(true);
     try {
+      if (
+        (active.source === "review" || active.source === "failed") &&
+        active.threadRef &&
+        activeWorkerCard
+      ) {
+        const result = await sendMessageToCoordinator(
+          buildWorkerReportToCoordinatorPrompt(activeWorkerCard, outgoing),
+        );
+        if (result.ok) {
+          lockQuestionWorkerHandoff(active.threadRef, outgoing);
+          message.setValue("");
+          if (active.source === "review") advanceSelection(active.key);
+        }
+        return;
+      }
+
+      if (active.source === "pr-review" && active.prMeta) {
+        const result = await sendMessageToCoordinator(
+          buildPrDelegatePrompt(
+            {
+              repository: active.prMeta.repository,
+              number: active.prMeta.number,
+              title: active.title,
+              headBranch: active.prMeta.headBranch,
+              baseBranch: active.prMeta.baseBranch,
+              ...(active.linkedPullRequest?.url ? { url: active.linkedPullRequest.url } : {}),
+            },
+            outgoing,
+            { maxWorkers, settings: coordinatorSettings },
+          ),
+        );
+        if (result.ok) message.setValue("");
+        return;
+      }
+
       const body = [
         `[Inbox ${active.id}] ${outgoing}`,
         `Item: ${active.title}`,
@@ -353,8 +672,7 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
           );
         } else if (questionThreadRef) {
           lockQuestionWorkerHandoff(questionThreadRef, outgoing);
-          select(null);
-          setShowDetail(false);
+          advanceSelection(active.key);
         }
         message.setValue("");
       }
@@ -402,22 +720,48 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
     });
   };
 
+  const filterPills: ReadonlyArray<{
+    readonly id: UnifiedInboxFilter;
+    readonly label: string;
+    readonly count: number;
+    readonly tone?: "critical" | "attention" | "ink" | "info";
+  }> = [
+    { id: "all", label: "All", count: counts.all },
+    {
+      id: "urgent",
+      label: "Urgent",
+      count: counts.urgent,
+      ...(counts.urgent > 0 ? { tone: "critical" as const } : {}),
+    },
+    {
+      id: "decisions",
+      label: "Decisions",
+      count: counts.decisions,
+      ...(counts.decisions > 0 ? { tone: "attention" as const } : {}),
+    },
+    {
+      id: "review",
+      label: "Review",
+      count: counts.review,
+      ...(counts.review > 0 ? { tone: "ink" as const } : {}),
+    },
+    {
+      id: "pr-review",
+      label: "PRs",
+      count: counts["pr-review"],
+      ...(counts["pr-review"] > 0 ? { tone: "info" as const } : {}),
+    },
+    { id: "tasks", label: "Tasks", count: counts.tasks },
+  ];
+
   const renderEntryRow = (entry: UnifiedInboxEntry) => {
-    const waiting = isWaitingEntry(entry);
-    const isSent = entry.source === "custom" && Boolean(entry.chosenOptionKey);
-    const tone =
-      entry.status === "enriching"
-        ? undefined
-        : isSent
-          ? "live"
-          : entry.urgency === "urgent" || waiting
-            ? "attention"
-            : undefined;
+    const badge = entryBadge(entry);
+    const issueCount = entry.linkedIssues?.length ?? 0;
     return (
       <button
         key={entry.key}
         type="button"
-        className="harness-choice"
+        className="harness-choice harness-inbox-row"
         aria-pressed={active?.key === entry.key}
         onClick={() => {
           select(entry.key);
@@ -425,16 +769,70 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
         }}
       >
         <span className="min-w-0 flex-1">
-          <span className="flex items-center justify-between gap-1 text-xs text-muted-foreground">
-            <span data-tone={tone}>{badgeLabel(entry)}</span>
-            <span>{formatRelativeTime(entry.updatedAt, nowMs)}</span>
+          <span className="flex items-center justify-between gap-1.5 text-2xs">
+            <span className="harness-inbox-type-badge" data-tone={badge.tone}>
+              {badge.label}
+            </span>
+            <span className="shrink-0 text-muted-foreground">
+              {formatRelativeTime(entry.updatedAt, nowMs)}
+            </span>
           </span>
-          <span className="my-1 line-clamp-2 font-medium">{entry.title}</span>
-          <span className="block truncate text-xs text-muted-foreground">{entry.originLabel}</span>
+          <span className="my-1 line-clamp-2 text-sm font-medium leading-snug">{entry.title}</span>
+          <span className="flex flex-wrap items-center gap-1 text-2xs text-muted-foreground">
+            <span className="truncate">{entry.projectName ?? entry.originLabel}</span>
+            {entry.linkedPullRequest ? (
+              <span className="harness-inbox-chip">PR {entry.linkedPullRequest.label}</span>
+            ) : null}
+            {issueCount > 0 ? (
+              <span className="harness-inbox-chip">
+                {issueCount} {issueCount === 1 ? "issue" : "issues"}
+              </span>
+            ) : null}
+            {entry.isStale ? (
+              <span className="harness-inbox-chip" data-tone="attention">
+                Stale
+              </span>
+            ) : null}
+          </span>
         </span>
       </button>
     );
   };
+
+  const activeBadge = active ? entryBadge(active) : null;
+  const activeConfirm = active && confirmAction?.key === active.key ? confirmAction.action : null;
+  const canSettleActive = Boolean(
+    active?.threadRef && !active.isCoordinator && active.source !== "pr-review",
+  );
+  const headerActions = (
+    <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">
+      <SharedTooltipTrigger
+        label="Open Kanban board"
+        render={
+          <Button variant="outline" size="xs" onClick={() => void navigate({ to: "/kanban" })} />
+        }
+      >
+        <Columns3Icon />
+        <span data-tone={capacityTone}>
+          {activeWorkerCount} / {maxWorkers}
+        </span>
+      </SharedTooltipTrigger>
+      <Button
+        variant="outline"
+        size="xs"
+        onClick={() =>
+          openSpawnWorker(effectiveProjectFilter ? { projectName: effectiveProjectFilter } : {})
+        }
+      >
+        <PlusIcon />
+        Worker
+      </Button>
+      <Button variant="default" size="xs" onClick={() => setComposeOpen(true)}>
+        <PlusIcon />
+        New
+      </Button>
+    </div>
+  );
 
   return (
     <div className="harness-ui harness-panel flex min-h-0 flex-1 flex-col" lang="en">
@@ -448,12 +846,7 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
             <h1 className="truncate text-sm font-semibold">Inbox</h1>
             {entries.length > 0 ? <span className="harness-count">{entries.length}</span> : null}
           </div>
-          <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">
-            <Button variant="default" size="xs" onClick={() => setComposeOpen(true)}>
-              <PlusIcon />
-              New
-            </Button>
-          </div>
+          {headerActions}
         </WorkspacePageHeader>
       ) : (
         <div className="harness-panel-header justify-between">
@@ -462,92 +855,150 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
             <h2 className="truncate text-sm font-semibold">Inbox</h2>
             {entries.length > 0 ? <span className="harness-count">{entries.length}</span> : null}
           </div>
-          <Button variant="default" size="xs" onClick={() => setComposeOpen(true)}>
-            <PlusIcon />
-            New
-          </Button>
+          {headerActions}
         </div>
       )}
 
-      <div className="harness-inbox-global-bar" aria-label="All repositories">
-        <span className="text-xs font-medium text-muted-foreground">All repos</span>
-        <div className="flex items-center gap-1">
-          <Button
-            variant="ghost"
-            size="xs"
-            onClick={() => {
-              void navigate({
-                to: "/pull-requests",
-                search: {
-                  ...readPullRequestListPreferences(),
-                  environmentId: undefined,
-                  projectId: undefined,
-                },
-              });
-            }}
-          >
-            <PullRequestIcon />
-            <span>PRs</span>
-            {source.reviewPrCount > 0 ? (
-              <span className="harness-count">{source.reviewPrCount}</span>
-            ) : null}
-            {source.stalePrCount > 0 ? (
-              <span className="harness-count" data-tone="attention">
-                {source.stalePrCount} 30d+
+      {/* Zone 1: Action Strip / Triage Bar */}
+      <div className="harness-inbox-triage-bar" aria-label="Inbox triage controls">
+        <div className="harness-inbox-pills harness-scroll" role="group" aria-label="Filter inbox">
+          {filterPills.map((pill) => (
+            <button
+              key={pill.id}
+              type="button"
+              className="harness-inbox-pill"
+              aria-pressed={filter === pill.id}
+              onClick={() => setFilter(pill.id)}
+            >
+              <span>{pill.label}</span>
+              <span className="harness-count" data-tone={pill.tone}>
+                {pill.count}
               </span>
-            ) : null}
-          </Button>
-          <Button
-            variant="ghost"
-            size="xs"
-            onClick={() => {
-              void navigate({
-                to: "/issues",
-                search: {
-                  ...readIssueListPreferences(),
-                  hideProjects: undefined,
-                },
-              });
-            }}
-          >
-            <CircleDotIcon />
-            <span>Issues</span>
-            {source.openIssueCount > 0 ? (
-              <span className="harness-count">{source.openIssueCount}</span>
-            ) : null}
-            {source.staleIssueCount > 0 ? (
-              <span className="harness-count" data-tone="attention">
-                {source.staleIssueCount} 30d+
-              </span>
-            ) : null}
-          </Button>
+            </button>
+          ))}
+        </div>
+        <div className="harness-inbox-controls">
+          <div className="harness-inbox-project-select">
+            <Select
+              value={effectiveProjectFilter || ALL_PROJECTS_SENTINEL}
+              onValueChange={(value) => {
+                setProjectFilter(!value || value === ALL_PROJECTS_SENTINEL ? "" : value);
+              }}
+            >
+              <SelectTrigger size="compact" aria-label="Filter project">
+                <SelectValue>{effectiveProjectFilter || "All projects"}</SelectValue>
+              </SelectTrigger>
+              <SelectPopup alignItemWithTrigger={false}>
+                <SelectItem value={ALL_PROJECTS_SENTINEL}>All projects</SelectItem>
+                {projectNames.map((name) => (
+                  <SelectItem key={name} value={name}>
+                    {name}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          </div>
+          <div className="harness-search harness-inbox-search">
+            <SearchIcon />
+            <Input
+              size="compact"
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              aria-label="Search inbox"
+              placeholder="Search inbox…"
+            />
+          </div>
+          <div className="harness-inbox-repo-links">
+            <SharedTooltipTrigger
+              label="Open all pull requests"
+              render={
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  aria-label="All PRs"
+                  onClick={() => {
+                    void navigate({
+                      to: "/pull-requests",
+                      search: {
+                        ...readPullRequestListPreferences(),
+                        environmentId: undefined,
+                        projectId: undefined,
+                      },
+                    });
+                  }}
+                />
+              }
+            >
+              <PullRequestIcon />
+              <span>All PRs</span>
+              {sourceControl.reviewPrCount > 0 ? (
+                <span className="harness-count">{sourceControl.reviewPrCount}</span>
+              ) : null}
+              {sourceControl.stalePrCount > 0 ? (
+                <span className="harness-count" data-tone="attention">
+                  {sourceControl.stalePrCount} 30d+
+                </span>
+              ) : null}
+            </SharedTooltipTrigger>
+            <SharedTooltipTrigger
+              label="Open all issues"
+              render={
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  aria-label="Issues"
+                  onClick={() => {
+                    void navigate({
+                      to: "/issues",
+                      search: {
+                        ...readIssueListPreferences(),
+                        hideProjects: undefined,
+                      },
+                    });
+                  }}
+                />
+              }
+            >
+              <CircleDotIcon />
+              <span>Issues</span>
+              {sourceControl.openIssueCount > 0 ? (
+                <span className="harness-count">{sourceControl.openIssueCount}</span>
+              ) : null}
+              {sourceControl.staleIssueCount > 0 ? (
+                <span className="harness-count" data-tone="attention">
+                  {sourceControl.staleIssueCount} 30d+
+                </span>
+              ) : null}
+            </SharedTooltipTrigger>
+          </div>
         </div>
       </div>
 
       {active ? (
         <div className="harness-inbox" data-detail={showDetail && active.key === selectedKey}>
-          <div className="harness-inbox-list harness-scroll space-y-3">
-            {waitingEntries.length > 0 ? (
-              <section className="space-y-1" aria-label="Waiting on you">
-                <div className="flex items-center justify-between px-2 pt-1 text-2xs font-semibold tracking-wider text-muted-foreground uppercase">
-                  <span>Waiting on you</span>
-                  <span className="harness-count" data-tone="attention">
-                    {waitingEntries.length}
-                  </span>
-                </div>
-                {waitingEntries.map(renderEntryRow)}
-              </section>
-            ) : null}
-            {taskEntries.length > 0 ? (
-              <section className="space-y-1" aria-label="Tasks">
-                <div className="flex items-center justify-between px-2 pt-1 text-2xs font-semibold tracking-wider text-muted-foreground uppercase">
-                  <span>Tasks</span>
-                  <span className="harness-count">{taskEntries.length}</span>
-                </div>
-                {taskEntries.map(renderEntryRow)}
-              </section>
-            ) : null}
+          {/* Zone 2: Prioritized Action Queue */}
+          <div className="harness-inbox-list harness-scroll space-y-3" aria-label="Action queue">
+            {filter === "all"
+              ? BUCKET_SECTIONS.map((section) => {
+                  const sectionItems = groupedBuckets[section.id];
+                  if (sectionItems.length === 0) return null;
+                  return (
+                    <section key={section.id} className="space-y-1" aria-label={section.label}>
+                      <div className="flex items-center justify-between px-2 pt-1 text-2xs font-semibold tracking-wider text-muted-foreground uppercase">
+                        <span>{section.label}</span>
+                        <span className="harness-count" data-tone={section.tone}>
+                          {sectionItems.length}
+                        </span>
+                      </div>
+                      {sectionItems.map(renderEntryRow)}
+                    </section>
+                  );
+                })
+              : orderedEntries.map(renderEntryRow)}
           </div>
+
+          {/* Zone 3: Decision & Review Workbench */}
           <div className="harness-inbox-detail">
             <div
               key={active.key}
@@ -566,65 +1017,304 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
                   Back to list
                 </Button>
               </div>
-              <div>
-                <h3 className="text-lg font-semibold tracking-tight">{active.title}</h3>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  {active.originLabel} · {formatShortTimestamp(active.updatedAt)}
-                </p>
-              </div>
-              {active.ask && active.ask !== active.title && (
-                <p className="harness-callout">{active.ask}</p>
-              )}
-              <div className="flex flex-wrap items-center gap-2">
-                {active.threadRef && (
-                  <Button
-                    variant="default"
-                    size="sm"
-                    onClick={() => {
-                      if (!active.threadRef) return;
-                      void navigate({
-                        to: "/$environmentId/$threadId",
-                        params: buildThreadRouteParams(active.threadRef),
-                      });
-                    }}
-                  >
-                    Open thread{active.source !== "custom" ? " & respond" : ""}
-                    <ArrowUpRightIcon />
-                  </Button>
-                )}
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    const briefParts = [
-                      active.ask && active.ask !== active.title ? active.ask : "",
-                      active.context && active.context !== active.ask ? active.context : "",
-                    ].filter(Boolean);
-                    openSpawnWorker({
-                      title: active.title,
-                      brief: briefParts.join("\n\n") || active.title,
-                      ...(selectedItem?.projectName
-                        ? { projectName: selectedItem.projectName }
-                        : {}),
-                      ...(selectedItem ? { inboxItemId: selectedItem.id } : {}),
-                      sourceLabel: `Inbox · ${active.originLabel}`,
-                      ...(active.links[0]?.url ? { url: active.links[0].url } : {}),
-                    });
-                  }}
+
+              <header className="space-y-2">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <h3 className="min-w-0 flex-1 text-lg font-semibold tracking-tight">
+                    {active.title}
+                  </h3>
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    <span className="harness-status-pill" data-tone={activeBadge?.tone}>
+                      {active.statusLabel ?? activeBadge?.label}
+                    </span>
+                    {active.isStale ? (
+                      <span className="harness-status-pill" data-tone="attention">
+                        Stale
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                  <span>{active.originLabel}</span>
+                  {active.projectName ? (
+                    <span className="harness-count">{active.projectName}</span>
+                  ) : null}
+                  {active.branch ? (
+                    <span className="inline-flex max-w-full items-center gap-1 rounded border border-border/70 bg-secondary/60 px-1.5 py-0.5 font-mono text-2xs text-foreground">
+                      <GitBranchIcon className="size-3 shrink-0 text-muted-foreground" />
+                      <span className="truncate">{active.branch}</span>
+                    </span>
+                  ) : null}
+                  <span>
+                    {formatShortTimestamp(active.updatedAt)} ·{" "}
+                    {formatRelativeTime(active.updatedAt, nowMs)}
+                  </span>
+                </div>
+              </header>
+
+              {active.ask && active.ask !== active.title ? (
+                <p
+                  className="harness-callout"
+                  data-tone={
+                    active.source === "approval" || active.source === "failed"
+                      ? "critical"
+                      : active.source === "question" || active.source === "workflow"
+                        ? "attention"
+                        : active.source === "pr-review"
+                          ? "info"
+                          : undefined
+                  }
                 >
+                  {active.ask}
+                </p>
+              ) : null}
+
+              {/* 1-Click Action Toolbar */}
+              <div className="harness-inbox-toolbar">
+                {active.threadRef ? (
+                  <>
+                    <Button
+                      variant="default"
+                      size="sm"
+                      onClick={() => {
+                        if (!active.threadRef) return;
+                        void navigate({
+                          to: "/$environmentId/$threadId",
+                          params: buildThreadRouteParams(active.threadRef),
+                        });
+                      }}
+                    >
+                      Open thread
+                      {active.source === "approval" || active.source === "question"
+                        ? " & respond"
+                        : ""}
+                      <ArrowUpRightIcon />
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        if (!active.threadRef) return;
+                        openOverlay("git-graph", { threadRef: active.threadRef });
+                      }}
+                    >
+                      <GitGraphIcon />
+                      Git Graph
+                    </Button>
+                  </>
+                ) : null}
+
+                {canSettleActive ? (
+                  activeConfirm ? (
+                    <div className="inline-flex flex-wrap items-center gap-1.5 rounded-md border border-border bg-secondary/60 px-2 py-1 text-xs">
+                      <span>
+                        {activeConfirm === "stop-settle"
+                          ? "Stop session & settle?"
+                          : "Settle this worker?"}
+                      </span>
+                      <Button
+                        variant="ghost-muted"
+                        size="xs"
+                        disabled={busy}
+                        onClick={() => setConfirmAction(null)}
+                      >
+                        Cancel
+                      </Button>
+                      <Button
+                        variant={activeConfirm === "stop-settle" ? "destructive" : "default"}
+                        size="xs"
+                        disabled={busy}
+                        onClick={() =>
+                          void settleActiveWorker(active, activeConfirm === "stop-settle")
+                        }
+                      >
+                        Confirm
+                      </Button>
+                    </div>
+                  ) : (
+                    <>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => void settleActiveWorker(active, false)}
+                      >
+                        <CheckIcon />
+                        Settle / Done
+                      </Button>
+                      {active.source === "failed" ? (
+                        <Button
+                          variant="destructive-outline"
+                          size="sm"
+                          disabled={busy}
+                          onClick={() => void settleActiveWorker(active, true)}
+                        >
+                          <SquareIcon />
+                          Stop & settle
+                        </Button>
+                      ) : null}
+                    </>
+                  )
+                ) : null}
+
+                {active.linkedPullRequest ? (
+                  <div className="inline-flex items-center gap-1">
+                    <Button
+                      variant={active.source === "pr-review" ? "default" : "outline"}
+                      size="sm"
+                      onClick={() => openHarnessPullRequest(navigate, active.linkedPullRequest!)}
+                    >
+                      <PullRequestIcon />
+                      Open PR {active.linkedPullRequest.label}
+                    </Button>
+                    {isWebUrl(active.linkedPullRequest.url) ? (
+                      <SharedTooltipTrigger
+                        label={`Open PR ${active.linkedPullRequest.label} in browser`}
+                        render={
+                          <a
+                            href={active.linkedPullRequest.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            aria-label={`Open PR ${active.linkedPullRequest.label} in browser`}
+                            className="inline-flex size-8 items-center justify-center rounded-md border border-border text-muted-foreground hover:bg-secondary hover:text-foreground sm:size-7"
+                          />
+                        }
+                      >
+                        <ExternalLinkIcon className="size-3.5" />
+                      </SharedTooltipTrigger>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                <Button variant="outline" size="sm" onClick={() => spawnWorkerForEntry(active)}>
                   <PlayIcon />
-                  Spawn worker
+                  {active.source === "pr-review" ? "Spawn review worker" : "Spawn worker"}
                 </Button>
               </div>
-              {active.context && active.context !== active.ask && (
+
+              {/* PR Review Summary Card */}
+              {active.source === "pr-review" && active.prMeta ? (
+                <section
+                  className="harness-detail-card space-y-3"
+                  aria-label="Pull request summary"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <PullRequestIcon className="harness-ink size-4 shrink-0" />
+                      <span className="truncate font-mono text-xs font-semibold">
+                        {active.prMeta.repository}#{active.prMeta.number}
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <span
+                        className="harness-status-pill"
+                        data-tone={active.prMeta.isDraft ? "attention" : "live"}
+                      >
+                        {active.prMeta.isDraft ? "Draft" : active.prMeta.state}
+                      </span>
+                    </div>
+                  </div>
+                  <dl className="harness-facts">
+                    <div>
+                      <dt>Branches</dt>
+                      <dd className="truncate font-mono">
+                        {active.prMeta.headBranch} → {active.prMeta.baseBranch}
+                      </dd>
+                    </div>
+                    {active.prMeta.authorLogin ? (
+                      <div>
+                        <dt>Author</dt>
+                        <dd>@{active.prMeta.authorLogin}</dd>
+                      </div>
+                    ) : null}
+                    <div>
+                      <dt>Updated</dt>
+                      <dd>{formatShortTimestamp(active.updatedAt)}</dd>
+                    </div>
+                  </dl>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {active.linkedPullRequest ? (
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        onClick={() => openHarnessPullRequest(navigate, active.linkedPullRequest!)}
+                      >
+                        <PullRequestIcon />
+                        Review in T3 Code
+                      </Button>
+                    ) : null}
+                    {active.linkedPullRequest && isWebUrl(active.linkedPullRequest.url) ? (
+                      <a
+                        href={active.linkedPullRequest.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                      >
+                        Open in browser
+                        <ExternalLinkIcon className="size-3" />
+                      </a>
+                    ) : null}
+                  </div>
+                </section>
+              ) : null}
+
+              {/* Latest Report Markdown Preview (only for selected entry) */}
+              {active.threadRef && latestReportText ? (
+                <section className="harness-detail-card">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <h4 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                      Latest report
+                    </h4>
+                    {latestAssistant?.updatedAt ? (
+                      <time className="text-xs text-muted-foreground">
+                        {formatShortTimestamp(latestAssistant.updatedAt)}
+                      </time>
+                    ) : null}
+                  </div>
+                  <div
+                    className={
+                      !reportExpanded && isLongReport
+                        ? "harness-markdown-body relative max-h-80 overflow-hidden"
+                        : "harness-markdown-body"
+                    }
+                  >
+                    <ChatMarkdown
+                      text={latestReportText}
+                      cwd={markdownCwd}
+                      environmentId={active.threadRef.environmentId}
+                      threadRef={active.threadRef}
+                      isStreaming={false}
+                      headingLevelOffset={3}
+                    />
+                    {!reportExpanded && isLongReport ? (
+                      <div className="harness-markdown-fade" aria-hidden />
+                    ) : null}
+                  </div>
+                  {isLongReport ? (
+                    <Button
+                      variant="ghost-muted"
+                      size="xs"
+                      className="mt-2"
+                      onClick={() => setExpandedReportKey(reportExpanded ? null : active.key)}
+                    >
+                      {reportExpanded ? <ChevronUpIcon /> : <ChevronDownIcon />}
+                      {reportExpanded ? "Show less" : "Show full report"}
+                    </Button>
+                  ) : null}
+                </section>
+              ) : null}
+
+              {active.context && active.context !== active.ask && active.source !== "pr-review" ? (
                 <p className="whitespace-pre-wrap leading-relaxed">{active.context}</p>
-              )}
-              {active.status === "enriching" && (
+              ) : null}
+
+              {active.status === "enriching" ? (
                 <p className="text-xs text-muted-foreground" role="status">
                   Waiting for suggestions from coordinator…
                 </p>
-              )}
-              {selectedItem && coordinator && !selectedItem.options.length && (
+              ) : null}
+
+              {selectedItem && coordinator && !selectedItem.options.length ? (
                 <Button
                   variant="outline"
                   size="xs"
@@ -638,47 +1328,32 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
                     ? "Resend"
                     : `Ask ${coordinator.alias} for options`}
                 </Button>
-              )}
-              {active.linkedPullRequest || (active.linkedIssues?.length ?? 0) > 0 ? (
+              ) : null}
+
+              {(active.linkedIssues?.length ?? 0) > 0 ? (
                 <div className="flex flex-wrap items-center gap-2">
-                  {active.linkedPullRequest ? (
-                    <div className="inline-flex items-center gap-1">
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        onClick={() => openHarnessPullRequest(navigate, active.linkedPullRequest!)}
-                      >
-                        <PullRequestIcon />
-                        <span>PR {active.linkedPullRequest.label}</span>
-                      </Button>
-                      {isWebUrl(active.linkedPullRequest.url) ? (
-                        <a
-                          href={active.linkedPullRequest.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          aria-label={`Open PR ${active.linkedPullRequest.label} in browser`}
-                          className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground"
-                        >
-                          <ArrowUpRightIcon className="size-3.5" />
-                        </a>
-                      ) : null}
-                    </div>
-                  ) : null}
                   {active.linkedIssues?.map((issue) => (
-                    <Button
+                    <SharedTooltipTrigger
                       key={`${issue.tracker}:${issue.scope}:${issue.key}`}
-                      variant="outline"
-                      size="xs"
-                      onClick={() => openHarnessIssue(navigate, issue)}
+                      label={issue.title}
+                      disabled={!issue.title}
+                      render={
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          onClick={() => openHarnessIssue(navigate, issue)}
+                        />
+                      }
                     >
                       <CircleDotIcon />
                       <span className="max-w-64 truncate">
                         {issue.displayKey} · {issue.title}
                       </span>
-                    </Button>
+                    </SharedTooltipTrigger>
                   ))}
                 </div>
               ) : null}
+
               {active.links
                 .filter((link) => {
                   if (!isWebUrl(link.url)) return false;
@@ -699,6 +1374,7 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
                     <ArrowUpRightIcon />
                   </a>
                 ))}
+
               {sideChatRef && coordinatorRef ? (
                 <div className="harness-detail-card flex flex-wrap items-center justify-between gap-2">
                   <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -746,7 +1422,8 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
                   </div>
                 </div>
               ) : null}
-              {active.options.length > 0 && (
+
+              {active.options.length > 0 ? (
                 <section className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h4 className="font-medium">
@@ -793,7 +1470,7 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
                       ) : null}
                     </div>
                   ) : null}
-                  {active.options.some((option) => option.requireReason) && (
+                  {active.options.some((option) => option.requireReason) ? (
                     <div>
                       <span className="mb-1 block text-xs text-muted-foreground">
                         Reason for choices that require one
@@ -804,7 +1481,7 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
                         onChange={(e) => reason.setValue(e.target.value)}
                       />
                     </div>
-                  )}
+                  ) : null}
                   {active.options.map((opt) => {
                     const isChosen = active.chosenOptionKey === opt.key;
                     const isSending = choosingKey === opt.key;
@@ -828,16 +1505,16 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
                         <Kbd variant="outline">{opt.key.toUpperCase()}</Kbd>
                         <span className="min-w-0 flex-1">
                           <span className="font-medium">{opt.label}</span>
-                          {opt.requireReason && (
+                          {opt.requireReason ? (
                             <span className="block text-xs" data-tone="attention">
                               Reason required
                             </span>
-                          )}
-                          {opt.description && (
+                          ) : null}
+                          {opt.description ? (
                             <span className="mt-1 block text-xs text-muted-foreground">
                               {opt.description}
                             </span>
-                          )}
+                          ) : null}
                         </span>
                         {isSending ? (
                           <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
@@ -859,8 +1536,9 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
                     );
                   })}
                 </section>
-              )}
-              {active.history.length > 0 && (
+              ) : null}
+
+              {active.history.length > 0 ? (
                 <details className="text-xs text-muted-foreground">
                   <summary className="cursor-pointer py-2 font-medium">
                     History ({active.history.length})
@@ -871,33 +1549,52 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
                     </p>
                   ))}
                 </details>
-              )}
+              ) : null}
             </div>
+
             <div className="harness-footer">
               <HarnessMessage
                 {...message}
                 busy={busy}
                 onSend={() => void reply()}
-                leadingActions={
-                  selectedItem ? (
-                    <Button
-                      variant="outline"
-                      size="xs"
-                      disabled={busy}
-                      onClick={() => {
-                        done(active.id);
-                        select(null);
-                        setShowDetail(false);
-                      }}
-                    >
-                      <CheckIcon />
-                      Mark done
-                    </Button>
-                  ) : undefined
-                }
+                {...(active.source === "review"
+                  ? {
+                      placeholder: `Ask ${coordinator?.alias ?? DEFAULT_COORDINATOR} for changes or follow-up…`,
+                    }
+                  : active.source === "failed"
+                    ? {
+                        placeholder: `Send retry or fix instructions to ${coordinator?.alias ?? DEFAULT_COORDINATOR}…`,
+                      }
+                    : {})}
+                {...(selectedItem
+                  ? {
+                      leadingActions: (
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          disabled={busy}
+                          onClick={() => {
+                            done(active.id);
+                            advanceSelection(active.key);
+                          }}
+                        >
+                          <CheckIcon />
+                          Mark done
+                        </Button>
+                      ),
+                    }
+                  : {})}
               />
             </div>
           </div>
+        </div>
+      ) : entries.length > 0 ? (
+        <div className="harness-empty">
+          <SearchIcon className="size-6" />
+          <p className="text-foreground">No items match the current filters</p>
+          <Button variant="outline" size="sm" onClick={resetFilters}>
+            Clear filters
+          </Button>
         </div>
       ) : (
         <div className="harness-empty">

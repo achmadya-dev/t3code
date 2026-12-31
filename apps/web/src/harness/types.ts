@@ -196,7 +196,28 @@ export interface HarnessWorkerCard {
   readonly nextStepLine: string;
 }
 
-export type UnifiedInboxSource = "approval" | "question" | "workflow" | "custom";
+export type UnifiedInboxSource =
+  | "approval"
+  | "question"
+  | "failed"
+  | "review"
+  | "pr-review"
+  | "workflow"
+  | "custom";
+
+export type UnifiedInboxBucket = "urgent" | "decisions" | "review" | "tasks";
+
+export type UnifiedInboxFilter = "all" | "urgent" | "decisions" | "review" | "pr-review" | "tasks";
+
+export interface UnifiedInboxPrMeta {
+  readonly repository: string;
+  readonly number: number;
+  readonly headBranch: string;
+  readonly baseBranch: string;
+  readonly authorLogin?: string | null;
+  readonly state: string;
+  readonly isDraft?: boolean;
+}
 
 export interface UnifiedInboxEntry {
   readonly key: string;
@@ -208,6 +229,12 @@ export interface UnifiedInboxEntry {
   readonly urgency: HarnessInboxUrgency;
   readonly status: HarnessInboxStatus;
   readonly originLabel: string;
+  readonly projectName?: string;
+  readonly branch?: string | null;
+  readonly isStale?: boolean;
+  readonly isCoordinator?: boolean;
+  readonly statusLabel?: string;
+  readonly prMeta?: UnifiedInboxPrMeta;
   readonly context: string;
   readonly links: readonly HarnessInboxLink[];
   readonly linkedPullRequest?: HarnessPullRequestRef | null | undefined;

@@ -40,7 +40,9 @@ import type {
   HarnessWorkerKind,
   HarnessWorkerMeta,
   HarnessWorkerPhase,
+  UnifiedInboxBucket,
   UnifiedInboxEntry,
+  UnifiedInboxFilter,
 } from "./types";
 
 const dayFormatter = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
@@ -504,18 +506,95 @@ function localDay(input: string | Date): string {
 }
 
 const URGENCY_RANK = { urgent: 0, today: 1, normal: 2 } as const;
+const STALE_SOURCE_CONTROL_MS = 30 * 24 * 3600 * 1000;
+
+export function classifyInboxBucket(
+  entry: Pick<UnifiedInboxEntry, "source" | "category" | "chosenOptionKey">,
+): UnifiedInboxBucket {
+  if (entry.source === "approval" || entry.source === "failed") return "urgent";
+  if (
+    entry.source === "question" ||
+    entry.source === "workflow" ||
+    (entry.source === "custom" && entry.category === "decision" && !entry.chosenOptionKey)
+  ) {
+    return "decisions";
+  }
+  if (entry.source === "review" || entry.source === "pr-review") return "review";
+  return "tasks";
+}
+
+export function filterInboxEntries(
+  entries: readonly UnifiedInboxEntry[],
+  options: {
+    readonly filter?: UnifiedInboxFilter;
+    readonly project?: string;
+    readonly query?: string;
+  },
+): UnifiedInboxEntry[] {
+  const filter = options.filter ?? "all";
+  const project = options.project?.trim() ?? "";
+  const query = options.query?.trim().toLowerCase() ?? "";
+
+  return entries.filter((entry) => {
+    if (filter === "pr-review") {
+      if (entry.source !== "pr-review") return false;
+    } else if (filter !== "all") {
+      if (classifyInboxBucket(entry) !== filter) return false;
+    }
+
+    if (project && entry.projectName !== project) return false;
+
+    if (query) {
+      const haystacks: Array<string | null | undefined> = [
+        entry.title,
+        entry.projectName,
+        entry.originLabel,
+        entry.branch,
+        entry.context,
+        entry.linkedPullRequest?.label,
+        entry.linkedPullRequest?.repository,
+        entry.prMeta ? `${entry.prMeta.repository}#${entry.prMeta.number}` : undefined,
+        entry.prMeta?.authorLogin,
+        ...(entry.linkedIssues ?? []).flatMap((issue) => [
+          issue.displayKey,
+          issue.title,
+          issue.key,
+        ]),
+      ];
+      if (!haystacks.some((value) => value?.toLowerCase().includes(query))) return false;
+    }
+
+    return true;
+  });
+}
 
 export function useUnifiedInbox(options: { readonly enabled: boolean }) {
   const workerData = useHarnessWorkers();
   const { allCards } = workerData;
   const customItems = useHarnessStore((state) => state.inboxItems);
   const workflowEntries = useWorkflowNeedsYouEntries(options.enabled);
+  const sourceControl = useHarnessSourceControlSummary({ enabled: options.enabled });
 
   const entries: UnifiedInboxEntry[] = [];
+  const seenKeys = new Set<string>();
+  const pushEntry = (entry: UnifiedInboxEntry) => {
+    if (seenKeys.has(entry.key)) return;
+    seenKeys.add(entry.key);
+    entries.push(entry);
+  };
 
   for (const card of allCards) {
+    const links = card.linkedPullRequestUrl
+      ? [
+          {
+            label: `PR ${card.linkedPullRequestLabel ?? ""}`.trim(),
+            url: card.linkedPullRequestUrl,
+          },
+        ]
+      : [];
+
     if (card.hasPendingApprovals) {
-      entries.push({
+      pushEntry({
         key: `approval:${card.threadKey}`,
         source: "approval",
         id: `APPR-${card.ref.threadId.slice(0, 6)}`,
@@ -525,20 +604,47 @@ export function useUnifiedInbox(options: { readonly enabled: boolean }) {
         urgency: "urgent",
         status: "open",
         originLabel: `${card.projectName} · Approval`,
+        projectName: card.projectName,
+        branch: card.branch,
+        isStale: card.isStale,
+        isCoordinator: card.isCoordinator,
+        statusLabel: card.statusLabel,
         context: card.nextStepLine,
-        links: card.linkedPullRequestUrl
-          ? [
-              {
-                label: `PR ${card.linkedPullRequestLabel ?? ""}`.trim(),
-                url: card.linkedPullRequestUrl,
-              },
-            ]
-          : [],
+        links,
         linkedPullRequest: card.linkedPullRequest ?? null,
         linkedIssues: card.linkedIssues ?? [],
         options: [],
         history: [{ at: card.updatedAt, text: "Requested execution approval" }],
         createdAt: card.updatedAt,
+        updatedAt: card.updatedAt,
+        lastSentAt: null,
+        threadRef: card.ref,
+        threadTitle: card.title,
+      });
+    }
+    if (!card.isCoordinator && !card.isSettled && card.isFailed) {
+      pushEntry({
+        key: `failed:${card.threadKey}`,
+        source: "failed",
+        id: `FAIL-${card.ref.threadId.slice(0, 6)}`,
+        title: card.title,
+        ask: "Worker run failed: inspect the latest report, send instructions, or stop & settle.",
+        category: "review",
+        urgency: "urgent",
+        status: "open",
+        originLabel: `${card.projectName} · Failed`,
+        projectName: card.projectName,
+        branch: card.branch,
+        isStale: card.isStale,
+        isCoordinator: card.isCoordinator,
+        statusLabel: card.statusLabel,
+        context: card.nextStepLine,
+        links,
+        linkedPullRequest: card.linkedPullRequest ?? null,
+        linkedIssues: card.linkedIssues ?? [],
+        options: [],
+        history: [{ at: card.updatedAt, text: "Latest run failed" }],
+        createdAt: card.createdAt,
         updatedAt: card.updatedAt,
         lastSentAt: null,
         threadRef: card.ref,
@@ -551,7 +657,7 @@ export function useUnifiedInbox(options: { readonly enabled: boolean }) {
         (!card.isSettled && card.hasActionableProposedPlan) ||
         (card.column === "perlu-dijawab" && !card.hasPendingApprovals))
     ) {
-      entries.push({
+      pushEntry({
         key: `question:${card.threadKey}`,
         source: "question",
         id: `Q-${card.ref.threadId.slice(0, 6)}`,
@@ -563,15 +669,13 @@ export function useUnifiedInbox(options: { readonly enabled: boolean }) {
         urgency: "today",
         status: "open",
         originLabel: `${card.projectName} · Decision`,
+        projectName: card.projectName,
+        branch: card.branch,
+        isStale: card.isStale,
+        isCoordinator: card.isCoordinator,
+        statusLabel: card.statusLabel,
         context: card.nextStepLine,
-        links: card.linkedPullRequestUrl
-          ? [
-              {
-                label: `PR ${card.linkedPullRequestLabel ?? ""}`.trim(),
-                url: card.linkedPullRequestUrl,
-              },
-            ]
-          : [],
+        links,
         linkedPullRequest: card.linkedPullRequest ?? null,
         linkedIssues: card.linkedIssues ?? [],
         options: card.decisionOptions.map((option) => ({
@@ -586,10 +690,99 @@ export function useUnifiedInbox(options: { readonly enabled: boolean }) {
         threadTitle: card.title,
       });
     }
+    if (
+      !card.isCoordinator &&
+      !card.isSettled &&
+      card.column === "selesai" &&
+      !card.isFailed &&
+      !card.hasPendingApprovals &&
+      !card.hasPendingUserInput &&
+      !card.hasActionableProposedPlan
+    ) {
+      pushEntry({
+        key: `review:${card.threadKey}`,
+        source: "review",
+        id: `REV-${card.ref.threadId.slice(0, 6)}`,
+        title: card.title,
+        ask: "Worker finished: review the report, settle, or request changes.",
+        category: "review",
+        urgency: "today",
+        status: "open",
+        originLabel: `${card.projectName} · Ready for review`,
+        projectName: card.projectName,
+        branch: card.branch,
+        isStale: card.isStale,
+        isCoordinator: card.isCoordinator,
+        statusLabel: card.statusLabel,
+        context: card.nextStepLine,
+        links,
+        linkedPullRequest: card.linkedPullRequest ?? null,
+        linkedIssues: card.linkedIssues ?? [],
+        options: [],
+        history: [{ at: card.updatedAt, text: "Worker completed and awaits review" }],
+        createdAt: card.createdAt,
+        updatedAt: card.updatedAt,
+        lastSentAt: null,
+        threadRef: card.ref,
+        threadTitle: card.title,
+      });
+    }
   }
 
   for (const wf of workflowEntries) {
-    entries.push(wf);
+    pushEntry(wf);
+  }
+
+  for (const pr of sourceControl.reviewPrs) {
+    const projectName = pr.projectTitle || pr.repository.split("/").at(-1) || pr.repository;
+    const updatedMs = Date.parse(pr.updatedAt);
+    const isStale =
+      Number.isFinite(updatedMs) && workerData.nowMs - updatedMs > STALE_SOURCE_CONTROL_MS;
+    const authorPart = pr.author?.login ? `by @${pr.author.login}` : "";
+    const branchPart = `${pr.headBranch} → ${pr.baseBranch}`;
+    pushEntry({
+      key: `pr-review:${pr.environmentId}:${pr.projectId}:${pr.repository}#${pr.number}`,
+      source: "pr-review",
+      id: `PR-${pr.number}`,
+      title: pr.title,
+      ask: pr.isDraft
+        ? "Draft pull request awaiting your review."
+        : "Pull request is requesting your review.",
+      category: "review",
+      urgency: "today",
+      status: "open",
+      originLabel: `${pr.repository}#${pr.number}`,
+      projectName,
+      branch: branchPart,
+      isStale,
+      statusLabel: pr.isDraft ? "Draft PR" : "Review requested",
+      prMeta: {
+        repository: pr.repository,
+        number: pr.number,
+        headBranch: pr.headBranch,
+        baseBranch: pr.baseBranch,
+        authorLogin: pr.author?.login ?? null,
+        state: pr.state,
+        isDraft: pr.isDraft,
+      },
+      context: [authorPart, branchPart].filter(Boolean).join(" · "),
+      links: [{ label: `PR #${pr.number}`, url: pr.url }],
+      linkedPullRequest: {
+        environmentId: pr.environmentId,
+        projectId: pr.projectId,
+        ...(pr.host ? { host: pr.host } : {}),
+        repository: pr.repository,
+        number: pr.number,
+        url: pr.url,
+        label: `#${pr.number}`,
+      },
+      linkedIssues: [],
+      options: [],
+      history: [{ at: pr.updatedAt, text: "Review requested" }],
+      createdAt: pr.createdAt,
+      updatedAt: pr.updatedAt,
+      lastSentAt: null,
+    });
   }
 
   for (const item of customItems) {
@@ -597,7 +790,8 @@ export function useUnifiedInbox(options: { readonly enabled: boolean }) {
     const relatedCard = item.relatedThreadKey
       ? allCards.find((card) => card.threadKey === item.relatedThreadKey)
       : undefined;
-    entries.push({
+    const resolvedProjectName = item.projectName ?? relatedCard?.projectName;
+    pushEntry({
       key: `custom:${item.id}`,
       source: "custom",
       id: item.id,
@@ -607,6 +801,7 @@ export function useUnifiedInbox(options: { readonly enabled: boolean }) {
       urgency: item.urgency,
       status: item.status,
       originLabel: item.projectName ? `${item.source} · ${item.projectName}` : item.source,
+      ...(resolvedProjectName ? { projectName: resolvedProjectName } : {}),
       context: item.context,
       links: item.links,
       options: item.options,
@@ -631,10 +826,19 @@ export function useUnifiedInbox(options: { readonly enabled: boolean }) {
         ? {
             threadRef: relatedCard.ref,
             threadTitle: relatedCard.title,
-            linkedPullRequest: relatedCard.linkedPullRequest ?? null,
-            linkedIssues: relatedCard.linkedIssues ?? [],
+            branch: relatedCard.branch,
+            isStale: relatedCard.isStale,
+            isCoordinator: relatedCard.isCoordinator,
+            statusLabel: relatedCard.statusLabel,
+            linkedPullRequest: item.linkedPullRequest ?? relatedCard.linkedPullRequest ?? null,
+            linkedIssues: item.linkedIssues ?? relatedCard.linkedIssues ?? [],
           }
-        : {}),
+        : {
+            ...(item.linkedPullRequest !== undefined
+              ? { linkedPullRequest: item.linkedPullRequest }
+              : {}),
+            ...(item.linkedIssues !== undefined ? { linkedIssues: item.linkedIssues } : {}),
+          }),
     });
   }
 
@@ -648,11 +852,12 @@ export function useUnifiedInbox(options: { readonly enabled: boolean }) {
   const todayCount = entries.filter((entry) => localDay(entry.updatedAt) === todayKey).length;
   const approvalCount = entries.filter((entry) => entry.source === "approval").length;
   const decisionCount = entries.filter(
-    (entry) => entry.category === "decision" && entry.source !== "approval",
+    (entry) => classifyInboxBucket(entry) === "decisions",
   ).length;
 
   return {
     workerData,
+    sourceControl,
     entries,
     openCount: entries.length,
     todayCount,
@@ -693,7 +898,7 @@ export function useHarnessSourceControlSummary(options: { readonly enabled: bool
   const prList = usePullRequestList(prTargets);
   const issueList = useIssueList(issueTargets);
 
-  const reviewPrs: readonly PullRequestListEntry[] = prList.data?.entries ?? [];
+  const reviewPrs = prList.data?.entries ?? [];
   const openIssues: IssueListEntry[] = [];
   for (const [, answer] of issueList.answers) {
     for (const issue of answer.entries) {
@@ -978,14 +1183,30 @@ export function useHarnessFooterCounts() {
   for (const shell of shells) {
     if (shell.archivedAt || shell.deletedAt) continue;
     const key = scopedThreadKey({ environmentId: shell.environmentId, threadId: shell.id });
-    if (shell.hasPendingApprovals) pendingInboxCount += 1;
-    if (shell.hasPendingUserInput || isActionableProposedPlan(shell)) pendingInboxCount += 1;
-    if (key !== coordinatorKey && isThreadWorking(shell)) {
+    const isCoordinator = key === coordinatorKey;
+    const hasPendingApprovals =
+      shell.hasPendingApprovals || shell.pendingSubagentRequest === "approval";
+    const hasPendingUserInput =
+      shell.hasPendingUserInput || shell.pendingSubagentRequest === "user_input";
+    const runtimeStatus =
+      shell.remoteWorking ||
+      (isThreadWorking(shell) &&
+        (shell.runtime?.status === "idle" || shell.runtime?.status === "waiting"))
+        ? "running"
+        : (shell.runtime?.status ?? shell.latestRun?.status ?? "idle");
+    if (hasPendingApprovals) pendingInboxCount += 1;
+    if (hasPendingUserInput || isActionableProposedPlan(shell)) pendingInboxCount += 1;
+    if (!isCoordinator && !isHarnessThreadSettled(shell) && runtimeStatus === "failed") {
+      pendingInboxCount += 1;
+    }
+    if (!isCoordinator && isThreadWorking(shell)) {
       activeCount += 1;
     }
   }
   for (const item of customItems) {
-    if (item.status !== "done") pendingInboxCount += 1;
+    if (item.status !== "done" && item.category === "decision" && !item.chosenOptionKey) {
+      pendingInboxCount += 1;
+    }
   }
   return { activeCount, pendingInboxCount };
 }

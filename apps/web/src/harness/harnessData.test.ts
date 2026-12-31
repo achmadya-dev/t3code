@@ -1,10 +1,12 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
 import { decisionLockIdForMeta, isParsedDecisionActive } from "./coordinatorBridge";
 import {
   buildSummaryData,
+  classifyInboxBucket,
   classifyWorkerColumn,
+  filterInboxEntries,
   formatRelativeTime,
   getGreeting,
   inferWorkerKindAndPhase,
@@ -12,7 +14,7 @@ import {
   isHarnessThreadSettled,
   workflowInboxEntries,
 } from "./harnessData";
-import type { HarnessInboxItem, HarnessWorkerCard } from "./types";
+import type { HarnessInboxItem, HarnessWorkerCard, UnifiedInboxEntry } from "./types";
 
 function makeWorker(overrides: Partial<HarnessWorkerCard> = {}): HarnessWorkerCard {
   return {
@@ -425,5 +427,194 @@ describe("isHarnessThreadSettled and isActionableProposedPlan", () => {
         settledOverride: null,
       }),
     ).toBe(false);
+  });
+});
+
+function makeInboxEntry(overrides: Partial<UnifiedInboxEntry> = {}): UnifiedInboxEntry {
+  return {
+    key: "custom:i1",
+    source: "custom",
+    id: "i1",
+    title: "Inbox item",
+    ask: "Review item",
+    category: "todo",
+    urgency: "today",
+    status: "open",
+    originLabel: "Inbox",
+    context: "",
+    links: [],
+    options: [],
+    history: [],
+    createdAt: "2026-12-30T10:00:00.000Z",
+    updatedAt: "2026-12-30T10:00:00.000Z",
+    lastSentAt: null,
+    ...overrides,
+  };
+}
+
+describe("classifyInboxBucket", () => {
+  it("maps every inbox source into urgent, decisions, review, or tasks", () => {
+    expect(classifyInboxBucket({ source: "approval", category: "decision" })).toBe("urgent");
+    expect(classifyInboxBucket({ source: "failed", category: "review" })).toBe("urgent");
+    expect(classifyInboxBucket({ source: "question", category: "decision" })).toBe("decisions");
+    expect(classifyInboxBucket({ source: "workflow", category: "review" })).toBe("decisions");
+    expect(
+      classifyInboxBucket({ source: "custom", category: "decision", chosenOptionKey: null }),
+    ).toBe("decisions");
+    expect(
+      classifyInboxBucket({ source: "custom", category: "decision", chosenOptionKey: "a" }),
+    ).toBe("tasks");
+    expect(classifyInboxBucket({ source: "custom", category: "todo" })).toBe("tasks");
+    expect(classifyInboxBucket({ source: "custom", category: "info" })).toBe("tasks");
+    expect(classifyInboxBucket({ source: "review", category: "review" })).toBe("review");
+    expect(classifyInboxBucket({ source: "pr-review", category: "review" })).toBe("review");
+  });
+});
+
+describe("filterInboxEntries", () => {
+  const sampleEntries: UnifiedInboxEntry[] = [
+    makeInboxEntry({
+      key: "approval:1",
+      source: "approval",
+      category: "decision",
+      title: "Approve migration",
+      projectName: "invoice-core",
+      originLabel: "invoice-core · Approval",
+      branch: "feat/db-migrate",
+      context: "Run drizzle migration",
+    }),
+    makeInboxEntry({
+      key: "failed:1",
+      source: "failed",
+      category: "review",
+      title: "Fix flaky CI",
+      projectName: "web-app",
+      originLabel: "web-app · Failed",
+      branch: "fix/ci",
+      context: "Timeout in vitest",
+    }),
+    makeInboxEntry({
+      key: "question:1",
+      source: "question",
+      category: "decision",
+      title: "Choose auth flow",
+      projectName: "invoice-core",
+      originLabel: "invoice-core · Decision",
+      linkedIssues: [
+        {
+          environmentId: EnvironmentId.make("env"),
+          projectId: ProjectId.make("p1"),
+          tracker: "github",
+          host: "github.com",
+          scope: "acme/invoice-core",
+          key: "42",
+          displayKey: "#42",
+          title: "OAuth refresh token",
+          url: "https://github.com/acme/invoice-core/issues/42",
+        },
+      ],
+    }),
+    makeInboxEntry({
+      key: "review:1",
+      source: "review",
+      category: "review",
+      title: "Audit dashboard charts",
+      projectName: "analytics",
+      originLabel: "analytics · Ready for review",
+      branch: "feat/charts",
+      linkedPullRequest: {
+        environmentId: EnvironmentId.make("env"),
+        projectId: ProjectId.make("p2"),
+        repository: "acme/analytics",
+        number: 88,
+        url: "https://github.com/acme/analytics/pull/88",
+        label: "#88",
+      },
+    }),
+    makeInboxEntry({
+      key: "pr-review:1",
+      source: "pr-review",
+      category: "review",
+      title: "Refactor billing webhook",
+      projectName: "invoice-core",
+      originLabel: "acme/invoice-core#105",
+      branch: "feat/webhook → main",
+      prMeta: {
+        repository: "acme/invoice-core",
+        number: 105,
+        headBranch: "feat/webhook",
+        baseBranch: "main",
+        authorLogin: "budi",
+        state: "open",
+        isDraft: false,
+      },
+      linkedPullRequest: {
+        environmentId: EnvironmentId.make("env"),
+        projectId: ProjectId.make("p1"),
+        repository: "acme/invoice-core",
+        number: 105,
+        url: "https://github.com/acme/invoice-core/pull/105",
+        label: "#105",
+      },
+    }),
+    makeInboxEntry({
+      key: "custom:1",
+      source: "custom",
+      category: "todo",
+      title: "Write release notes",
+      projectName: "docs-site",
+      originLabel: "Inbox · docs-site",
+      context: "Summarize v2 changes",
+    }),
+  ];
+
+  it("filters by bucket and pr-review source", () => {
+    expect(filterInboxEntries(sampleEntries, { filter: "all" })).toHaveLength(6);
+    expect(filterInboxEntries(sampleEntries, { filter: "urgent" }).map((e) => e.key)).toEqual([
+      "approval:1",
+      "failed:1",
+    ]);
+    expect(filterInboxEntries(sampleEntries, { filter: "decisions" }).map((e) => e.key)).toEqual([
+      "question:1",
+    ]);
+    expect(filterInboxEntries(sampleEntries, { filter: "review" }).map((e) => e.key)).toEqual([
+      "review:1",
+      "pr-review:1",
+    ]);
+    expect(filterInboxEntries(sampleEntries, { filter: "pr-review" }).map((e) => e.key)).toEqual([
+      "pr-review:1",
+    ]);
+    expect(filterInboxEntries(sampleEntries, { filter: "tasks" }).map((e) => e.key)).toEqual([
+      "custom:1",
+    ]);
+  });
+
+  it("filters by project and searches across metadata fields", () => {
+    expect(
+      filterInboxEntries(sampleEntries, { project: "invoice-core" }).map((e) => e.key),
+    ).toEqual(["approval:1", "question:1", "pr-review:1"]);
+
+    expect(filterInboxEntries(sampleEntries, { query: "  drizzle " }).map((e) => e.key)).toEqual([
+      "approval:1",
+    ]);
+    expect(filterInboxEntries(sampleEntries, { query: "feat/charts" }).map((e) => e.key)).toEqual([
+      "review:1",
+    ]);
+    expect(filterInboxEntries(sampleEntries, { query: "#88" }).map((e) => e.key)).toEqual([
+      "review:1",
+    ]);
+    expect(filterInboxEntries(sampleEntries, { query: "oauth refresh" }).map((e) => e.key)).toEqual(
+      ["question:1"],
+    );
+    expect(filterInboxEntries(sampleEntries, { query: "budi" }).map((e) => e.key)).toEqual([
+      "pr-review:1",
+    ]);
+    expect(
+      filterInboxEntries(sampleEntries, {
+        filter: "review",
+        project: "invoice-core",
+        query: "#105",
+      }).map((e) => e.key),
+    ).toEqual(["pr-review:1"]);
   });
 });

@@ -660,15 +660,129 @@
   white-space: nowrap;
   border-bottom: 1px solid var(--harness-line);
 }
-.harness-inbox-global-bar {
+.harness-inbox-triage-bar {
   display: flex;
+  flex-direction: column;
+  flex: none;
+  gap: 0.5rem;
+  padding: 0.5rem 0.875rem;
+  border-bottom: 1px solid var(--harness-line);
+  background-color: var(--harness-surface);
+}
+.harness-inbox-pills {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.harness-inbox-pill {
+  display: inline-flex;
   flex: none;
   align-items: center;
-  justify-content: space-between;
+  gap: 0.375rem;
+  height: 1.75rem;
+  padding-inline: 0.5rem;
+  border-radius: calc(var(--harness-radius) - 2px);
+  border: 1px solid transparent;
+  background-color: transparent;
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+.harness-inbox-pill:hover {
+  background-color: var(--secondary);
+  color: var(--foreground);
+}
+.harness-inbox-pill[aria-pressed="true"] {
+  background-color: var(--harness-active);
+  border-color: var(--harness-ink-edge);
+  color: var(--foreground);
+}
+.harness-inbox-pill:focus-visible {
+  outline: 1.5px solid color-mix(in srgb, var(--foreground) 28%, transparent);
+  outline-offset: -1px;
+}
+.harness-inbox-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+}
+.harness-inbox-project-select {
+  min-width: 8.5rem;
+  max-width: 12rem;
+  flex: 0 1 10rem;
+}
+.harness-inbox-search {
+  flex: 1 1 10rem;
+  min-width: 8rem;
+  max-width: 20rem;
+}
+.harness-inbox-repo-links {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-inline-start: auto;
+}
+.harness-inbox-row {
+  align-items: flex-start;
+  border: 1px solid transparent;
+}
+.harness-inbox-row[aria-pressed="true"] {
+  border-color: var(--harness-ink-edge);
+}
+.harness-inbox-type-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 0.25rem;
+  padding: 0.0625rem 0.375rem;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  background-color: var(--secondary);
+}
+.harness-inbox-type-badge[data-tone="critical"] {
+  color: var(--harness-critical);
+  background-color: color-mix(in srgb, var(--error) 14%, transparent);
+}
+.harness-inbox-type-badge[data-tone="attention"] {
+  color: var(--harness-attention);
+  background-color: color-mix(in srgb, var(--warning) 14%, transparent);
+}
+.harness-inbox-type-badge[data-tone="ink"] {
+  color: var(--harness-ink);
+  background-color: var(--harness-active);
+}
+.harness-inbox-type-badge[data-tone="info"] {
+  color: var(--harness-info);
+  background-color: var(--harness-info-soft);
+}
+.harness-inbox-type-badge[data-tone="live"] {
+  color: var(--harness-live);
+  background-color: var(--harness-live-soft);
+}
+.harness-inbox-chip {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 0.25rem;
+  border: 1px solid var(--harness-line);
+  background-color: var(--secondary);
+  padding: 0 0.3125rem;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--muted-foreground);
+}
+.harness-inbox-chip[data-tone="attention"] {
+  color: var(--harness-attention);
+  border-color: color-mix(in srgb, var(--warning) 42%, var(--border));
+  background-color: color-mix(in srgb, var(--warning) 12%, transparent);
+}
+.harness-inbox-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 0.5rem;
-  padding: 0.375rem 0.875rem;
-  border-bottom: 1px solid var(--harness-line);
-  background-color: var(--background);
 }
 .harness-filters > .harness-filter-select {
   display: none;
@@ -687,7 +801,7 @@
 }
 .harness-inbox {
   display: grid;
-  grid-template-columns: clamp(15rem, 29%, 21rem) minmax(0, 1fr);
+  grid-template-columns: clamp(16rem, 30%, 23rem) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   flex: 1;
   min-height: 0;
@@ -724,6 +838,14 @@
   background-color: var(--harness-info-soft);
   border: 1px solid var(--harness-info-edge);
 }
+.harness-callout[data-tone="attention"] {
+  background-color: color-mix(in srgb, var(--warning) 12%, var(--background));
+  border: 1px solid color-mix(in srgb, var(--warning) 38%, var(--border));
+}
+.harness-callout[data-tone="critical"] {
+  background-color: color-mix(in srgb, var(--error) 12%, var(--background));
+  border: 1px solid color-mix(in srgb, var(--error) 38%, var(--border));
+}
 .harness-option {
   border: 1px solid var(--harness-line);
   padding: 0.75rem;
@@ -745,6 +867,23 @@
   opacity: 1;
 }
 @container harness-panel (max-width: 42rem) {
+  .harness-inbox-triage-bar {
+    padding: 0.5rem;
+  }
+  .harness-inbox-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .harness-inbox-project-select,
+  .harness-inbox-search {
+    min-width: 0;
+    max-width: none;
+    width: 100%;
+  }
+  .harness-inbox-repo-links {
+    margin-inline-start: 0;
+    justify-content: flex-start;
+  }
   .harness-inbox {
     grid-template-columns: minmax(0, 1fr);
   }

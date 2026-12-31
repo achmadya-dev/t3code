@@ -304,8 +304,8 @@ it("uses an Add task modal, groups Inbox into Waiting on you + Tasks, removes Ov
     ),
   );
   await expect.element(page.getByRole("button", { name: "Overview" })).not.toBeInTheDocument();
-  await expect.element(page.getByText("All repos")).toBeVisible();
-  await expect.element(page.getByRole("button", { name: "PRs" })).toBeVisible();
+  await expect.element(page.getByRole("group", { name: "Filter inbox" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "All PRs" })).toBeVisible();
   await expect.element(page.getByRole("button", { name: "Issues" })).toBeVisible();
   await page.getByRole("button", { name: "New", exact: true }).click();
   await expect.element(page.getByRole("dialog", { name: "Add task" })).toBeVisible();
@@ -314,8 +314,8 @@ it("uses an Add task modal, groups Inbox into Waiting on you + Tasks, removes Ov
   await expect.element(page.getByRole("dialog", { name: "Add task" })).not.toBeInTheDocument();
   await expect.element(page.getByRole("heading", { name: "Review PR" })).toBeVisible();
   await page.getByRole("button", { name: "Back to list" }).click();
-  await expect.element(page.getByRole("region", { name: "Waiting on you" })).toBeVisible();
-  await expect.element(page.getByRole("region", { name: "Tasks" })).toBeVisible();
+  await expect.element(page.getByRole("region", { name: "Decisions & Plans" })).toBeVisible();
+  await expect.element(page.getByRole("region", { name: "Tracked Tasks" })).toBeVisible();
   await expect.element(page.getByRole("button", { name: /Check billing/ })).toBeVisible();
   await expect.element(page.getByRole("button", { name: /Review PR/ })).toBeVisible();
 });
@@ -399,7 +399,7 @@ it("shows clear chosen/sent state on selected Inbox options", async () => {
   await expect
     .element(page.getByRole("button", { name: /Audit & push fork/ }))
     .toContainHTML("Sent");
-  await expect.element(page.getByRole("region", { name: "Tasks" })).toBeVisible();
+  await expect.element(page.getByRole("region", { name: "Tracked Tasks" })).toBeVisible();
 });
 
 it("renders Coordinator board inside Details only when connected and opens Spawn worker modal", async () => {
@@ -580,7 +580,7 @@ it("locks a decision optimistically across Kanban, Inbox, Details board, and mod
     </RegistryContext>,
   );
 
-  // Initially in Needs reply lane and Inbox Waiting on you
+  // Initially in Needs reply lane and Inbox Decisions & Plans
   const needsReplyLane = page.getByRole("region", { name: "Needs reply" });
   await expect
     .element(needsReplyLane.getByRole("button", { name: /Release checklist/ }))
@@ -588,7 +588,7 @@ it("locks a decision optimistically across Kanban, Inbox, Details board, and mod
   await expect
     .element(
       page
-        .getByRole("region", { name: "Waiting on you" })
+        .getByRole("region", { name: "Decisions & Plans" })
         .getByRole("button", { name: /Release checklist/ }),
     )
     .toBeVisible();
@@ -624,7 +624,7 @@ it("locks a decision optimistically across Kanban, Inbox, Details board, and mod
     .element(page.getByRole("region", { name: "Running" }).getByText("Applying", { exact: true }))
     .toBeVisible();
   await expect
-    .element(page.getByRole("region", { name: "Waiting on you" }))
+    .element(page.getByRole("region", { name: "Decisions & Plans" }))
     .not.toBeInTheDocument();
 
   // A new worker message id raises the new DECISION back into Needs reply & Inbox
@@ -640,7 +640,7 @@ it("locks a decision optimistically across Kanban, Inbox, Details board, and mod
   await expect
     .element(
       page
-        .getByRole("region", { name: "Waiting on you" })
+        .getByRole("region", { name: "Decisions & Plans" })
         .getByRole("button", { name: /Release checklist/ }),
     )
     .toBeVisible();
