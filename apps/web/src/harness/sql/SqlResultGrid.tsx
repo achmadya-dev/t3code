@@ -646,7 +646,9 @@ export function SqlResultGrid({
                 onValueChange={(val) => setFilterDraftCol(String(val ?? NO_FILTER_COL))}
               >
                 <SelectTrigger size="compact">
-                  <SelectValue placeholder="Filter column" />
+                  <SelectValue>
+                    {filterDraftCol === NO_FILTER_COL ? "\u00A0" : filterDraftCol}
+                  </SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
                   <SelectItem value={NO_FILTER_COL}>No filter</SelectItem>
@@ -664,7 +666,9 @@ export function SqlResultGrid({
                 onValueChange={(val) => setFilterDraftOp((val ?? "=") as SqlFilterOp)}
               >
                 <SelectTrigger size="compact">
-                  <SelectValue />
+                  <SelectValue>
+                    {FILTER_OPS.find((op) => op.value === filterDraftOp)?.label ?? filterDraftOp}
+                  </SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
                   {FILTER_OPS.map((op) => (
@@ -1083,7 +1087,7 @@ export function SqlResultGrid({
                 onValueChange={(val) => onPageSizeChange?.(Number(val ?? 100))}
               >
                 <SelectTrigger size="compact">
-                  <SelectValue />
+                  <SelectValue>{`${pageSize} / page`}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
                   <SelectItem value="100">100 / page</SelectItem>

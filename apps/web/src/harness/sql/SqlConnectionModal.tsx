@@ -240,7 +240,13 @@ function SqlConnectionForm({
                 onValueChange={(val) => handleDriverChange((val ?? "postgres") as SqlDriver)}
               >
                 <SelectTrigger id="sql-conn-driver">
-                  <SelectValue />
+                  <SelectValue>
+                    {driver === "postgres"
+                      ? "PostgreSQL"
+                      : driver === "mysql"
+                        ? "MySQL / MariaDB"
+                        : "SQLite"}
+                  </SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
                   <SelectItem value="postgres">PostgreSQL</SelectItem>
@@ -256,7 +262,15 @@ function SqlConnectionForm({
                 onValueChange={(val) => setEnvironment((val ?? "local") as SqlEnvironment)}
               >
                 <SelectTrigger id="sql-conn-env">
-                  <SelectValue />
+                  <SelectValue>
+                    {environment === "local"
+                      ? "Local"
+                      : environment === "dev"
+                        ? "Dev"
+                        : environment === "staging"
+                          ? "Staging"
+                          : "Prod"}
+                  </SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
                   <SelectItem value="local">Local</SelectItem>

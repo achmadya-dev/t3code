@@ -711,7 +711,7 @@ function QueryTabPane({
               onValueChange={(val) => onMaxRowsChange(Number(val ?? 500))}
             >
               <SelectTrigger size="compact">
-                <SelectValue />
+                <SelectValue>{`Max ${maxRows}`}</SelectValue>
               </SelectTrigger>
               <SelectPopup>
                 <SelectItem value="100">Max 100</SelectItem>
@@ -1195,14 +1195,24 @@ export function HarnessSqlWorkspace({ mode = "page" }: HarnessSqlWorkspaceProps)
               <Select
                 value={effectiveConnectionId ?? NO_CONN_VALUE}
                 onValueChange={(val) => {
-                  const nextId = val === NO_CONN_VALUE ? null : String(val ?? "");
-                  setActiveConnection(nextId || null);
+                  const nextId = val === NO_CONN_VALUE ? null : String(val ?? "") || null;
+                  if (nextId === effectiveConnectionId) return;
+                  setActiveConnection(nextId);
                   setObjectsResult(null);
+                  setDatabases([]);
+                  setTableDetailsByKey({});
+                  setExpandedSchemas({});
+                  setLoadedDbConnId("");
                   setLoadedSchemaKey("");
+                  setSchemaError(null);
                 }}
               >
                 <SelectTrigger size="compact">
-                  <SelectValue placeholder="Select connection" />
+                  <SelectValue>
+                    {activeConnection
+                      ? `${shortDriverTag(activeConnection.driver)} · ${activeConnection.name}`
+                      : "No connections"}
+                  </SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
                   {connections.length === 0 ? (
@@ -1229,13 +1239,17 @@ export function HarnessSqlWorkspace({ mode = "page" }: HarnessSqlWorkspaceProps)
                 <Select
                   value={activeDatabase ?? databases[0] ?? ""}
                   onValueChange={(val) => {
-                    if (effectiveConnectionId && typeof val === "string") {
+                    if (
+                      effectiveConnectionId &&
+                      typeof val === "string" &&
+                      val !== activeDatabase
+                    ) {
                       setActiveDatabase(effectiveConnectionId, val);
                     }
                   }}
                 >
                   <SelectTrigger size="compact">
-                    <SelectValue placeholder="Database" />
+                    <SelectValue>{activeDatabase ?? databases[0] ?? "Database"}</SelectValue>
                   </SelectTrigger>
                   <SelectPopup>
                     {databases.map((db) => (
