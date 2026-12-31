@@ -4188,6 +4188,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       // The tree row of the project folder this row sits in.
                       folderRow?: string,
                       isCoordinatorChild = false,
+                      isCoordinatorChildLast = false,
                     ) => {
                       const threadKey = scopedThreadKey(
                         scopeThreadRef(thread.environmentId, thread.id),
@@ -4218,6 +4219,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           thread={thread}
                           variant={rowVariant}
                           coordinatorChild={isCoordinatorChild}
+                          coordinatorChildLast={isCoordinatorChildLast}
                           lastInGroup={
                             outline?.collapsed === true || outline?.members.at(-1) === thread
                           }
@@ -4365,9 +4367,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         </li>,
                       );
                       if (coordinatorGroupExpanded) {
-                        for (const child of coordinatorChildThreads) {
-                          items.push(renderThreadRow(child, "pinned", undefined, true));
-                        }
+                        coordinatorChildThreads.forEach((child, index) => {
+                          items.push(
+                            renderThreadRow(
+                              child,
+                              "pinned",
+                              undefined,
+                              true,
+                              index === coordinatorChildThreads.length - 1,
+                            ),
+                          );
+                        });
                       }
                     }
                     for (const item of sidebarListItems) {

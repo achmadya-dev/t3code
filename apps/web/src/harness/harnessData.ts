@@ -30,7 +30,9 @@ import { isParsedDecisionActive, parseWorkerStatusTags } from "./coordinatorBrid
 import { DEFAULT_COORDINATOR, useHarnessStore } from "./harnessStore";
 import type {
   HarnessInboxItem,
+  HarnessIssueRef,
   HarnessKanbanColumn,
+  HarnessPullRequestRef,
   HarnessSummaryDailyPoint,
   HarnessSummaryData,
   HarnessSummaryRankItem,
@@ -108,6 +110,29 @@ export function formatShortTimestamp(value: string | DateTime.Utc | null | undef
   const hour = String(date.getHours()).padStart(2, "0");
   const minute = String(date.getMinutes()).padStart(2, "0");
   return `${day} · ${hour}:${minute}`;
+}
+
+export function isHarnessThreadSettled(shell: {
+  readonly settledOverride?: "active" | "settled" | null;
+  readonly settledAt: string | null;
+}): boolean {
+  return (
+    shell.settledOverride === "settled" ||
+    (shell.settledAt !== null && shell.settledOverride !== "active")
+  );
+}
+
+export function isActionableProposedPlan(shell: {
+  readonly hasActionableProposedPlan: boolean;
+  readonly interactionMode?: string | null;
+  readonly settledOverride?: "active" | "settled" | null;
+  readonly settledAt: string | null;
+}): boolean {
+  return (
+    shell.hasActionableProposedPlan &&
+    shell.interactionMode === "plan" &&
+    !isHarnessThreadSettled(shell)
+  );
 }
 
 export interface ClassifyWorkerInput {
@@ -230,15 +255,13 @@ export function useHarnessWorkers() {
         (shell.runtime?.status === "idle" || shell.runtime?.status === "waiting"))
         ? "running"
         : (shell.runtime?.status ?? shell.latestRun?.status ?? "idle");
-    const isSettled =
-      shell.settledOverride === "settled" ||
-      (shell.settledAt !== null && shell.settledOverride !== "active");
+    const isSettled = isHarnessThreadSettled(shell);
     const isFailed = runtimeStatus === "failed";
     const pendingSubagentRequest = shell.pendingSubagentRequest ?? null;
     const hasPendingApprovals = shell.hasPendingApprovals || pendingSubagentRequest === "approval";
     const hasPendingUserInput =
       shell.hasPendingUserInput || pendingSubagentRequest === "user_input";
-    const hasActionableProposedPlan = shell.hasActionableProposedPlan;
+    const hasActionableProposedPlan = isActionableProposedPlan(shell);
     const noteParsed = meta?.note ? parseWorkerStatusTags(meta.note) : null;
     const parsedPhase = meta?.parsedPhase ?? noteParsed?.phase ?? null;
     const parsedDecision = meta?.parsedDecision ?? noteParsed?.decision ?? null;
@@ -272,8 +295,35 @@ export function useHarnessWorkers() {
     const { kind, phase } = inferWorkerKindAndPhase(shell.title, shell.branch, meta, parsedPhase);
 
     const linkedPr = shell.linkedPullRequest ?? shell.branchPullRequest ?? shell.pullRequests[0];
+    const matchedPrLink = linkedPr
+      ? shell.pullRequests.find(
+          (p) => p.number === linkedPr.number && p.repository === linkedPr.repository,
+        )
+      : undefined;
     const linkedPullRequestLabel = linkedPr ? `#${linkedPr.number}` : null;
     const linkedPullRequestUrl = linkedPr?.url ?? null;
+    const linkedPullRequest: HarnessPullRequestRef | null = linkedPr
+      ? {
+          environmentId: shell.environmentId,
+          projectId: "projectId" in linkedPr ? linkedPr.projectId : shell.projectId,
+          ...(matchedPrLink?.host ? { host: matchedPrLink.host } : {}),
+          repository: linkedPr.repository,
+          number: linkedPr.number,
+          url: linkedPr.url,
+          label: `#${linkedPr.number}`,
+        }
+      : null;
+    const linkedIssues: HarnessIssueRef[] = (shell.issues ?? []).map((issue) => ({
+      environmentId: shell.environmentId,
+      projectId: issue.projectId,
+      tracker: issue.tracker,
+      host: issue.host,
+      scope: issue.scope,
+      key: issue.key,
+      displayKey: issue.displayKey,
+      title: issue.title,
+      url: issue.url,
+    }));
     const updatedMs = Date.parse(shell.updatedAt);
     const ageHours = Number.isFinite(updatedMs) ? Math.max(0, (nowMs - updatedMs) / 3600000) : 0;
     const isStale = !isSettled && column !== "selesai" && ageHours >= staleWorkerHours;
@@ -334,7 +384,9 @@ export function useHarnessWorkers() {
       itemCount: shell.visibleItemCount,
       linkedPullRequestLabel,
       linkedPullRequestUrl,
-      linkedIssueCount: shell.issues?.length ?? 0,
+      linkedPullRequest,
+      linkedIssues,
+      linkedIssueCount: linkedIssues.length,
       createdAt: shell.createdAt,
       updatedAt: shell.updatedAt,
       ageHours,
@@ -482,6 +534,8 @@ export function useUnifiedInbox(options: { readonly enabled: boolean }) {
               },
             ]
           : [],
+        linkedPullRequest: card.linkedPullRequest ?? null,
+        linkedIssues: card.linkedIssues ?? [],
         options: [],
         history: [{ at: card.updatedAt, text: "Requested execution approval" }],
         createdAt: card.updatedAt,
@@ -494,7 +548,7 @@ export function useUnifiedInbox(options: { readonly enabled: boolean }) {
     if (
       !card.isHandedToCoordinator &&
       (card.hasPendingUserInput ||
-        card.hasActionableProposedPlan ||
+        (!card.isSettled && card.hasActionableProposedPlan) ||
         (card.column === "perlu-dijawab" && !card.hasPendingApprovals))
     ) {
       entries.push({
@@ -518,6 +572,8 @@ export function useUnifiedInbox(options: { readonly enabled: boolean }) {
               },
             ]
           : [],
+        linkedPullRequest: card.linkedPullRequest ?? null,
+        linkedIssues: card.linkedIssues ?? [],
         options: card.decisionOptions.map((option) => ({
           key: option.key,
           label: option.label,
@@ -571,7 +627,14 @@ export function useUnifiedInbox(options: { readonly enabled: boolean }) {
         ? { sideChatMergedRunId: item.sideChatMergedRunId }
         : {}),
       ...(item.sideChatSyncedAt !== undefined ? { sideChatSyncedAt: item.sideChatSyncedAt } : {}),
-      ...(relatedCard ? { threadRef: relatedCard.ref, threadTitle: relatedCard.title } : {}),
+      ...(relatedCard
+        ? {
+            threadRef: relatedCard.ref,
+            threadTitle: relatedCard.title,
+            linkedPullRequest: relatedCard.linkedPullRequest ?? null,
+            linkedIssues: relatedCard.linkedIssues ?? [],
+          }
+        : {}),
     });
   }
 
@@ -916,7 +979,7 @@ export function useHarnessFooterCounts() {
     if (shell.archivedAt || shell.deletedAt) continue;
     const key = scopedThreadKey({ environmentId: shell.environmentId, threadId: shell.id });
     if (shell.hasPendingApprovals) pendingInboxCount += 1;
-    if (shell.hasPendingUserInput || shell.hasActionableProposedPlan) pendingInboxCount += 1;
+    if (shell.hasPendingUserInput || isActionableProposedPlan(shell)) pendingInboxCount += 1;
     if (key !== coordinatorKey && isThreadWorking(shell)) {
       activeCount += 1;
     }

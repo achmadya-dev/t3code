@@ -67,6 +67,7 @@ import {
   useHarnessSourceControlSummary,
   useUnifiedInbox,
 } from "../harnessData";
+import { openHarnessIssue, openHarnessPullRequest } from "../harnessLinks";
 import { DEFAULT_COORDINATOR, useHarnessStore } from "../harnessStore";
 import type { HarnessInboxItem, HarnessInboxOption, UnifiedInboxEntry } from "../types";
 import { HarnessMessage, useMessageDraft } from "./HarnessMessage";
@@ -638,8 +639,53 @@ export function HarnessInboxPanel({ mode = "panel" }: HarnessInboxPanelProps) {
                     : `Ask ${coordinator.alias} for options`}
                 </Button>
               )}
+              {active.linkedPullRequest || (active.linkedIssues?.length ?? 0) > 0 ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  {active.linkedPullRequest ? (
+                    <div className="inline-flex items-center gap-1">
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        onClick={() => openHarnessPullRequest(navigate, active.linkedPullRequest!)}
+                      >
+                        <PullRequestIcon />
+                        <span>PR {active.linkedPullRequest.label}</span>
+                      </Button>
+                      {isWebUrl(active.linkedPullRequest.url) ? (
+                        <a
+                          href={active.linkedPullRequest.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          aria-label={`Open PR ${active.linkedPullRequest.label} in browser`}
+                          className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground"
+                        >
+                          <ArrowUpRightIcon className="size-3.5" />
+                        </a>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {active.linkedIssues?.map((issue) => (
+                    <Button
+                      key={`${issue.tracker}:${issue.scope}:${issue.key}`}
+                      variant="outline"
+                      size="xs"
+                      onClick={() => openHarnessIssue(navigate, issue)}
+                    >
+                      <CircleDotIcon />
+                      <span className="max-w-64 truncate">
+                        {issue.displayKey} · {issue.title}
+                      </span>
+                    </Button>
+                  ))}
+                </div>
+              ) : null}
               {active.links
-                .filter((link) => isWebUrl(link.url))
+                .filter((link) => {
+                  if (!isWebUrl(link.url)) return false;
+                  if (active.linkedPullRequest?.url === link.url) return false;
+                  if (active.linkedIssues?.some((issue) => issue.url === link.url)) return false;
+                  return true;
+                })
                 .map((link) => (
                   <a
                     className="flex items-center gap-2 text-sm underline underline-offset-4"

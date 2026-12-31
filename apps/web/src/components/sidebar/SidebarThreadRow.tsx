@@ -956,6 +956,8 @@ type SidebarThreadRowProps = {
   preview?: boolean | undefined;
   /** Worker thread indented beneath the active coordinator thread. */
   coordinatorChild?: boolean | undefined;
+  /** Last worker thread beneath the active coordinator thread. */
+  coordinatorChildLast?: boolean | undefined;
 };
 
 // Mounted only while renaming, so each rename starts uncommitted.
@@ -1935,6 +1937,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         data-thread-item={threadKey}
         data-sidebar-section={props.section}
         data-coordinator-child={props.coordinatorChild ? "true" : undefined}
+        data-coordinator-child-last={props.coordinatorChildLast ? "true" : undefined}
         {...sortableRootProps}
         {...(fileDropHandlers ?? {})}
         className={cn(
@@ -2203,12 +2206,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       data-thread-item={threadKey}
       data-sidebar-section={props.section}
       data-coordinator-child={props.coordinatorChild ? "true" : undefined}
+      data-coordinator-child-last={props.coordinatorChildLast ? "true" : undefined}
       {...sortableRootProps}
       {...(fileDropHandlers ?? {})}
       // The hints are the rendered heights inside py-0.5. Revealing the open thread measures rows
       // that have not rendered yet, so a hint off by a pixel lands it a pixel short per row above.
       className={cn(
-        "list-none py-0.5 [content-visibility:auto]",
+        "list-none py-0.5",
+        !props.coordinatorChild && "[content-visibility:auto]",
         sortable?.isDragging && "relative z-20",
         props.dragInGroup && "ps-5",
       )}

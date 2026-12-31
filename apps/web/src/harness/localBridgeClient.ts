@@ -346,7 +346,7 @@ export async function checkBridgeHealth(force = false): Promise<BridgeHealth | n
     return cachedHealth.value;
   }
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 1200);
+  const timer = setTimeout(() => controller.abort(), 4500);
   try {
     const res = await fetch(`${getBridgeBaseUrl()}/health`, {
       method: "GET",
@@ -375,8 +375,14 @@ async function postBridge<T>(
   signal?: AbortSignal,
 ) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const onExternalAbort = () => controller.abort();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(
+      new Error(`Local bridge request timed out after ${Math.round(timeoutMs / 1000)}s (${route})`),
+    );
+  }, timeoutMs);
+  const onExternalAbort = () => controller.abort(signal?.reason);
   if (signal) {
     if (signal.aborted) {
       clearTimeout(timer);
@@ -399,6 +405,14 @@ async function postBridge<T>(
       throw new Error(data?.error || `Bridge request failed (${res.status})`);
     }
     return data;
+  } catch (err) {
+    if (timedOut) {
+      throw new Error(
+        `Local bridge timed out after ${Math.round(timeoutMs / 1000)}s (${route}). Try again or check if the repository is busy.`,
+        { cause: err },
+      );
+    }
+    throw err;
   } finally {
     clearTimeout(timer);
     if (signal) signal.removeEventListener("abort", onExternalAbort);
@@ -408,20 +422,23 @@ async function postBridge<T>(
 export const gitInit = (input: { readonly cwd: string }) =>
   postBridge<BridgeGitActionResult>("/api/git/init", input);
 
-export const fetchGitOverview = (cwd: string) =>
-  postBridge<BridgeGitOverview>("/api/git/overview", { cwd });
+export const fetchGitOverview = (cwd: string, signal?: AbortSignal) =>
+  postBridge<BridgeGitOverview>("/api/git/overview", { cwd }, 30_000, signal);
 
-export const fetchGitGraph = (input: {
-  readonly cwd: string;
-  readonly limit?: number;
-  readonly skip?: number;
-  readonly branch?: string;
-  readonly allBranches?: boolean;
-  readonly includeCheckpoints?: boolean;
-  readonly search?: string;
-  readonly author?: string;
-  readonly filePath?: string;
-}) => postBridge<BridgeGitGraphResult>("/api/git/graph", input);
+export const fetchGitGraph = (
+  input: {
+    readonly cwd: string;
+    readonly limit?: number;
+    readonly skip?: number;
+    readonly branch?: string;
+    readonly allBranches?: boolean;
+    readonly includeCheckpoints?: boolean;
+    readonly search?: string;
+    readonly author?: string;
+    readonly filePath?: string;
+  },
+  signal?: AbortSignal,
+) => postBridge<BridgeGitGraphResult>("/api/git/graph", input, 30_000, signal);
 
 export const fetchGitCommitDetail = (cwd: string, sha: string) =>
   postBridge<BridgeGitCommitDetail>("/api/git/commit-detail", { cwd, sha });

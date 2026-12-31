@@ -402,6 +402,11 @@ function GitManagerHost({
     );
   }
 
+  const handleBridgeLost = () => {
+    resetBridgeHealthCache();
+    setEngine("fallback");
+  };
+
   if (engine === "bridge") {
     return (
       <SourceTreeGitManager
@@ -411,10 +416,7 @@ function GitManagerHost({
         label={activeRepo.label}
         repoOptions={options}
         onSelectCwd={selectCwd}
-        onBridgeLost={() => {
-          resetBridgeHealthCache();
-          setEngine("fallback");
-        }}
+        onBridgeLost={handleBridgeLost}
       />
     );
   }
@@ -580,12 +582,19 @@ function SourceTreeGitManager({
     }
   };
 
+  const onBridgeLostRef = useRef(onBridgeLost);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep latest callback ref without retriggering fetch effect
+  useEffect(() => {
+    onBridgeLostRef.current = onBridgeLost;
+  }, [onBridgeLost]);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches git overview and DAG from localhost companion bridge
   useEffect(() => {
     let cancelled = false;
+    const abortController = new AbortController();
     void (async () => {
       try {
-        const ov = await fetchGitOverview(cwd);
+        const ov = await fetchGitOverview(cwd, abortController.signal);
         if (cancelled) return;
         setOverview(ov);
         setLoadError(null);
@@ -594,14 +603,17 @@ function SourceTreeGitManager({
           setHasMore(false);
           return;
         }
-        const graph = await fetchGitGraph({
-          cwd,
-          limit: 120,
-          skip: 0,
-          ...(scopedBranch ? { branch: scopedBranch } : { allBranches }),
-          includeCheckpoints,
-          ...(searchQuery ? { search: searchQuery } : {}),
-        });
+        const graph = await fetchGitGraph(
+          {
+            cwd,
+            limit: 120,
+            skip: 0,
+            ...(scopedBranch ? { branch: scopedBranch } : { allBranches }),
+            includeCheckpoints,
+            ...(searchQuery ? { search: searchQuery } : {}),
+          },
+          abortController.signal,
+        );
         if (cancelled) return;
         setHasMore(graph.hasMore);
         setCommits(graph.commits);
@@ -612,9 +624,9 @@ function SourceTreeGitManager({
             : (graph.commits[0]?.sha ?? null),
         );
       } catch (err) {
-        if (cancelled) return;
+        if (cancelled || abortController.signal.aborted) return;
         if (err instanceof TypeError) {
-          onBridgeLost();
+          onBridgeLostRef.current();
           return;
         }
         setLoadError(err instanceof Error ? err.message : "Failed to load Git state");
@@ -624,8 +636,9 @@ function SourceTreeGitManager({
     })();
     return () => {
       cancelled = true;
+      abortController.abort();
     };
-  }, [allBranches, cwd, includeCheckpoints, onBridgeLost, scopedBranch, searchQuery]);
+  }, [allBranches, cwd, includeCheckpoints, scopedBranch, searchQuery]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads selected commit metadata and diff from bridge
   useEffect(() => {

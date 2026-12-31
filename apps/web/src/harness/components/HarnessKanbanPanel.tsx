@@ -1,7 +1,9 @@
 /* oxlint-disable t3code/no-untranslated-copy -- custom agent harness UI */
+import { useNavigate } from "@tanstack/react-router";
 import {
   CircleCheckIcon,
   CircleDashedIcon,
+  CircleDotIcon,
   CircleHelpIcon,
   Columns3Icon,
   PlayIcon,
@@ -10,6 +12,7 @@ import {
   Settings2Icon,
 } from "lucide-react";
 import { useState } from "react";
+import { PullRequestGlyph } from "../../components/pullRequest/pullRequestIcons";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import {
@@ -28,9 +31,11 @@ import {
   WORKER_KIND_LABELS,
   WORKER_PHASE_LABELS,
 } from "../harnessData";
+import { openHarnessIssue, openHarnessPullRequest } from "../harnessLinks";
 import { useHarnessStore } from "../harnessStore";
 import type { HarnessKanbanColumn, HarnessWorkerCard } from "../types";
 
+const PullRequestIcon = PullRequestGlyph.pullRequest;
 const ALL_PROJECTS_SENTINEL = "__all__";
 
 const COLUMNS = [
@@ -63,6 +68,7 @@ export interface HarnessKanbanPanelProps {
 }
 
 export function HarnessKanbanPanel({ mode = "panel" }: HarnessKanbanPanelProps) {
+  const navigate = useNavigate();
   const openSession = useHarnessStore((s) => s.openWorkerSession);
   const openCoordinatorPicker = useHarnessStore((s) => s.openCoordinatorPicker);
   const openSpawnWorker = useHarnessStore((s) => s.openSpawnWorker);
@@ -306,72 +312,109 @@ export function HarnessKanbanPanel({ mode = "panel" }: HarnessKanbanPanelProps) 
                         : empty}
                     </p>
                   ) : null}
-                  {grouped[id].map((card) => (
-                    <button
-                      key={card.threadKey}
-                      type="button"
-                      onClick={() => openSession(card.threadKey)}
-                      className="harness-task"
-                    >
-                      <span className="flex items-center gap-2 text-xs text-muted-foreground">
-                        <span className="min-w-0 flex-1 truncate">{card.projectName}</span>
-                        {card.isHandedToCoordinator ? (
-                          <span className="harness-status-pill shrink-0" data-tone="info">
-                            {card.statusLabel}
-                          </span>
-                        ) : null}
-                        {card.isStale ? (
-                          <span className="harness-count shrink-0" data-tone="attention">
-                            Stale
-                          </span>
-                        ) : null}
-                        <span className="shrink-0">
-                          {formatRelativeTime(card.updatedAt, nowMs)}
-                        </span>
-                      </span>
-                      <span className="mt-1 line-clamp-2 font-medium">{card.title}</span>
-                      {card.branch && (
-                        <span className="mt-1 block truncate font-mono text-xs text-muted-foreground">
-                          {card.branch}
-                        </span>
-                      )}
-                      {(card.decisionPrompt || card.isFailed) && (
-                        <span
-                          className="mt-2 line-clamp-3 text-xs"
-                          data-tone={card.isFailed ? "critical" : "attention"}
+                  {grouped[id].map((card) => {
+                    const cardIssues = card.linkedIssues ?? [];
+                    const hasLinks = Boolean(card.linkedPullRequest) || cardIssues.length > 0;
+                    const visibleIssues = cardIssues.slice(0, 3);
+                    const hiddenIssueCount = Math.max(0, cardIssues.length - visibleIssues.length);
+                    return (
+                      <article key={card.threadKey} className="harness-task">
+                        <button
+                          type="button"
+                          onClick={() => openSession(card.threadKey)}
+                          className="block w-full text-start"
                         >
-                          {card.isFailed ? `Failed · ${card.nextStepLine}` : card.decisionPrompt}
-                        </span>
-                      )}
-                      {!card.decisionPrompt && !card.isFailed && card.isHandedToCoordinator && (
-                        <span className="mt-2 line-clamp-2 text-xs" data-tone="info">
-                          {card.nextStepLine}
-                        </span>
-                      )}
-                      {!card.decisionPrompt &&
-                        !card.isFailed &&
-                        !card.isHandedToCoordinator &&
-                        card.hasParsedNextStep && (
-                          <span className="mt-2 line-clamp-2 text-xs text-muted-foreground">
-                            → {card.nextStepLine}
+                          <span className="flex items-center gap-2 text-xs text-muted-foreground">
+                            <span className="min-w-0 flex-1 truncate">{card.projectName}</span>
+                            {card.isHandedToCoordinator ? (
+                              <span className="harness-status-pill shrink-0" data-tone="info">
+                                {card.statusLabel}
+                              </span>
+                            ) : null}
+                            {card.isStale ? (
+                              <span className="harness-count shrink-0" data-tone="attention">
+                                Stale
+                              </span>
+                            ) : null}
+                            <span className="shrink-0">
+                              {formatRelativeTime(card.updatedAt, nowMs)}
+                            </span>
                           </span>
-                        )}
-                      <span className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
-                        <span>{WORKER_KIND_LABELS[card.kind]}</span>
-                        {WORKER_KIND_LABELS[card.kind] !== WORKER_PHASE_LABELS[card.phase] && (
-                          <>
-                            <span aria-hidden>·</span>
-                            <span>{WORKER_PHASE_LABELS[card.phase]}</span>
-                          </>
-                        )}
-                        {card.linkedPullRequestLabel && (
-                          <span className="ms-auto" data-tone="ink">
-                            PR {card.linkedPullRequestLabel}
+                          <span className="mt-1 line-clamp-2 font-medium">{card.title}</span>
+                          {card.branch && (
+                            <span className="mt-1 block truncate font-mono text-xs text-muted-foreground">
+                              {card.branch}
+                            </span>
+                          )}
+                          {(card.decisionPrompt || card.isFailed) && (
+                            <span
+                              className="mt-2 line-clamp-3 text-xs"
+                              data-tone={card.isFailed ? "critical" : "attention"}
+                            >
+                              {card.isFailed
+                                ? `Failed · ${card.nextStepLine}`
+                                : card.decisionPrompt}
+                            </span>
+                          )}
+                          {!card.decisionPrompt && !card.isFailed && card.isHandedToCoordinator && (
+                            <span className="mt-2 line-clamp-2 text-xs" data-tone="info">
+                              {card.nextStepLine}
+                            </span>
+                          )}
+                          {!card.decisionPrompt &&
+                            !card.isFailed &&
+                            !card.isHandedToCoordinator &&
+                            card.hasParsedNextStep && (
+                              <span className="mt-2 line-clamp-2 text-xs text-muted-foreground">
+                                → {card.nextStepLine}
+                              </span>
+                            )}
+                          <span className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
+                            <span>{WORKER_KIND_LABELS[card.kind]}</span>
+                            {WORKER_KIND_LABELS[card.kind] !== WORKER_PHASE_LABELS[card.phase] && (
+                              <>
+                                <span aria-hidden>·</span>
+                                <span>{WORKER_PHASE_LABELS[card.phase]}</span>
+                              </>
+                            )}
                           </span>
-                        )}
-                      </span>
-                    </button>
-                  ))}
+                        </button>
+                        {hasLinks ? (
+                          <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-border/50 pt-2">
+                            {card.linkedPullRequest ? (
+                              <Button
+                                variant="outline"
+                                size="micro"
+                                onClick={() =>
+                                  openHarnessPullRequest(navigate, card.linkedPullRequest!)
+                                }
+                              >
+                                <PullRequestIcon className="size-3" />
+                                <span>PR {card.linkedPullRequest.label}</span>
+                              </Button>
+                            ) : null}
+                            {visibleIssues.map((issue) => (
+                              <Button
+                                key={`${issue.tracker}:${issue.scope}:${issue.key}`}
+                                variant="outline"
+                                size="micro"
+                                title={issue.title}
+                                onClick={() => openHarnessIssue(navigate, issue)}
+                              >
+                                <CircleDotIcon className="size-3" />
+                                <span>{issue.displayKey}</span>
+                              </Button>
+                            ))}
+                            {hiddenIssueCount > 0 ? (
+                              <span className="text-2xs text-muted-foreground">
+                                +{hiddenIssueCount}
+                              </span>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </article>
+                    );
+                  })}
                 </div>
               </section>
             ))}

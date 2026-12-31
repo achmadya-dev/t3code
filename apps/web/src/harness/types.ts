@@ -1,4 +1,4 @@
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { PullRequestListEntry } from "@t3tools/contracts/pullRequest";
@@ -81,6 +81,8 @@ export interface HarnessInboxItem {
   readonly source: string;
   readonly context: string;
   readonly links: readonly HarnessInboxLink[];
+  readonly linkedPullRequest?: HarnessPullRequestRef | null | undefined;
+  readonly linkedIssues?: readonly HarnessIssueRef[] | undefined;
   readonly options: readonly HarnessInboxOption[];
   readonly relatedThreadKey: string | null;
   readonly history: readonly HarnessInboxHistoryEntry[];
@@ -131,6 +133,28 @@ export interface HarnessSpawnWorkerDraft {
   readonly url?: string;
 }
 
+export interface HarnessPullRequestRef {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly host?: string | undefined;
+  readonly repository: string;
+  readonly number: number;
+  readonly url: string;
+  readonly label: string;
+}
+
+export interface HarnessIssueRef {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly tracker: string;
+  readonly host: string;
+  readonly scope: string;
+  readonly key: string;
+  readonly displayKey: string;
+  readonly title: string;
+  readonly url: string;
+}
+
 export interface HarnessWorkerCard {
   readonly threadKey: string;
   readonly ref: ScopedThreadRef;
@@ -158,6 +182,8 @@ export interface HarnessWorkerCard {
   readonly itemCount: number;
   readonly linkedPullRequestLabel: string | null;
   readonly linkedPullRequestUrl: string | null;
+  readonly linkedPullRequest?: HarnessPullRequestRef | null | undefined;
+  readonly linkedIssues?: readonly HarnessIssueRef[] | undefined;
   readonly linkedIssueCount: number;
   readonly createdAt: string;
   readonly updatedAt: string;
@@ -184,6 +210,8 @@ export interface UnifiedInboxEntry {
   readonly originLabel: string;
   readonly context: string;
   readonly links: readonly HarnessInboxLink[];
+  readonly linkedPullRequest?: HarnessPullRequestRef | null | undefined;
+  readonly linkedIssues?: readonly HarnessIssueRef[] | undefined;
   readonly options: readonly HarnessInboxOption[];
   readonly history: readonly HarnessInboxHistoryEntry[];
   readonly createdAt: string;

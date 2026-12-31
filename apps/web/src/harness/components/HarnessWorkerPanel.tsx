@@ -1,11 +1,13 @@
 /* oxlint-disable t3code/no-untranslated-copy -- custom agent harness UI */
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { useNavigate } from "@tanstack/react-router";
 import * as DateTime from "effect/DateTime";
 import {
   CheckIcon,
   ChevronDownIcon,
   ChevronUpIcon,
+  CircleDotIcon,
   ExternalLinkIcon,
   FolderTreeIcon,
   GitBranchIcon,
@@ -14,7 +16,9 @@ import {
 import { useEffect, useState } from "react";
 
 import ChatMarkdown from "../../components/ChatMarkdown";
+import { PullRequestGlyph } from "../../components/pullRequest/pullRequestIcons";
 import { Button } from "../../components/ui/button";
+import { SharedTooltipTrigger } from "../../components/ui/shared-tooltip";
 import {
   Select,
   SelectItem,
@@ -44,9 +48,12 @@ import {
   WORKER_KIND_LABELS,
   WORKER_PHASE_LABELS,
 } from "../harnessData";
+import { openHarnessIssue, openHarnessPullRequest } from "../harnessLinks";
 import { DEFAULT_COORDINATOR, useHarnessStore } from "../harnessStore";
 import type { HarnessWorkerDecisionOption, HarnessWorkerKind, HarnessWorkerPhase } from "../types";
 import { CopyValue, HarnessMessage, useMessageDraft } from "./HarnessMessage";
+
+const PullRequestIcon = PullRequestGlyph.pullRequest;
 
 export interface HarnessWorkerPanelProps {
   readonly threadRef: ScopedThreadRef;
@@ -98,6 +105,7 @@ export function HarnessWorkerPanel({
   showSwitcher = false,
   onSwitchThreadKey,
 }: HarnessWorkerPanelProps) {
+  const navigate = useNavigate();
   const [tab, setTab] = useState<keyof typeof tabs>("summary");
   const [sending, setSending] = useState(false);
   const [confirm, setConfirm] = useState<"done" | "drop" | null>(null);
@@ -299,7 +307,34 @@ export function HarnessWorkerPanel({
         <div>
           <dt>Pull request</dt>
           <dd>
-            {card.linkedPullRequestUrl ? (
+            {card.linkedPullRequest ? (
+              <span className="inline-flex items-center justify-end gap-1">
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1 text-primary hover:underline"
+                  onClick={() => {
+                    if (mode === "panel") {
+                      openHarnessPullRequest(navigate, card.linkedPullRequest!, card.ref);
+                    } else {
+                      useHarnessStore.getState().closeOverlay();
+                      openHarnessPullRequest(navigate, card.linkedPullRequest!);
+                    }
+                  }}
+                >
+                  <PullRequestIcon className="size-3.5" />
+                  <span>{card.linkedPullRequest.label}</span>
+                </button>
+                <a
+                  href={card.linkedPullRequest.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  aria-label="Open PR in browser"
+                  className="inline-flex items-center text-muted-foreground hover:text-foreground"
+                >
+                  <ExternalLinkIcon className="size-3" />
+                </a>
+              </span>
+            ) : card.linkedPullRequestUrl ? (
               <a
                 href={card.linkedPullRequestUrl}
                 target="_blank"
@@ -316,7 +351,38 @@ export function HarnessWorkerPanel({
         </div>
         <div>
           <dt>Linked issues</dt>
-          <dd>{card.linkedIssueCount}</dd>
+          <dd>
+            {card.linkedIssues && card.linkedIssues.length > 0 ? (
+              <span className="flex flex-wrap justify-end gap-1">
+                {card.linkedIssues.map((issue) => (
+                  <SharedTooltipTrigger
+                    key={`${issue.tracker}:${issue.scope}:${issue.key}`}
+                    label={issue.title}
+                    disabled={!issue.title}
+                    render={
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1 rounded border border-border/70 px-1.5 py-0.5 text-2xs text-primary hover:bg-secondary"
+                        onClick={() => {
+                          if (mode === "panel") {
+                            openHarnessIssue(navigate, issue, card.ref);
+                          } else {
+                            useHarnessStore.getState().closeOverlay();
+                            openHarnessIssue(navigate, issue);
+                          }
+                        }}
+                      />
+                    }
+                  >
+                    <CircleDotIcon className="size-3" />
+                    <span>{issue.displayKey}</span>
+                  </SharedTooltipTrigger>
+                ))}
+              </span>
+            ) : (
+              "None"
+            )}
+          </dd>
         </div>
       </dl>
     </section>

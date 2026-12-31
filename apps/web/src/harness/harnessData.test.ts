@@ -8,6 +8,8 @@ import {
   formatRelativeTime,
   getGreeting,
   inferWorkerKindAndPhase,
+  isActionableProposedPlan,
+  isHarnessThreadSettled,
   workflowInboxEntries,
 } from "./harnessData";
 import type { HarnessInboxItem, HarnessWorkerCard } from "./types";
@@ -366,5 +368,62 @@ describe("workflowInboxEntries", () => {
       ],
       workflowRun: { environmentId, runId: "run-7", waitName: "review" },
     });
+  });
+});
+
+describe("isHarnessThreadSettled and isActionableProposedPlan", () => {
+  it("respects settledOverride over settledAt", () => {
+    expect(isHarnessThreadSettled({ settledAt: null, settledOverride: null })).toBe(false);
+    expect(isHarnessThreadSettled({ settledAt: "2026-12-28T03:31:37.972Z" })).toBe(true);
+    expect(
+      isHarnessThreadSettled({
+        settledAt: "2026-12-28T03:31:37.972Z",
+        settledOverride: "active",
+      }),
+    ).toBe(false);
+    expect(isHarnessThreadSettled({ settledAt: null, settledOverride: "settled" })).toBe(true);
+  });
+
+  it("ignores proposed plans on settled or non-plan threads", () => {
+    expect(
+      isActionableProposedPlan({
+        hasActionableProposedPlan: true,
+        interactionMode: "plan",
+        settledAt: null,
+        settledOverride: null,
+      }),
+    ).toBe(true);
+    expect(
+      isActionableProposedPlan({
+        hasActionableProposedPlan: true,
+        interactionMode: "plan",
+        settledAt: "2026-12-28T03:31:37.972Z",
+        settledOverride: null,
+      }),
+    ).toBe(false);
+    expect(
+      isActionableProposedPlan({
+        hasActionableProposedPlan: true,
+        interactionMode: "plan",
+        settledAt: null,
+        settledOverride: "settled",
+      }),
+    ).toBe(false);
+    expect(
+      isActionableProposedPlan({
+        hasActionableProposedPlan: true,
+        interactionMode: "default",
+        settledAt: null,
+        settledOverride: null,
+      }),
+    ).toBe(false);
+    expect(
+      isActionableProposedPlan({
+        hasActionableProposedPlan: false,
+        interactionMode: "plan",
+        settledAt: null,
+        settledOverride: null,
+      }),
+    ).toBe(false);
   });
 });
