@@ -74,6 +74,9 @@ import {
   fetchGitDiff,
   fetchGitGraph,
   fetchGitOverview,
+  getCachedBridgeHealth,
+  getCachedGitGraph,
+  getCachedGitOverview,
   gitBranchAction,
   gitCheckout,
   gitCherryPick,
@@ -338,8 +341,14 @@ export function HarnessGitGraphPanel({
   visible,
   mode = "panel",
 }: HarnessGitGraphPanelProps) {
-  if (!visible) return null;
-  return <GitManagerHost threadRef={threadRef} mode={mode} />;
+  const [mounted, setMounted] = useState(visible);
+  if (visible && !mounted) setMounted(true);
+  if (!mounted) return null;
+  return (
+    <div className={visible ? "contents" : "hidden"} aria-hidden={!visible || undefined}>
+      <GitManagerHost threadRef={threadRef} mode={mode} />
+    </div>
+  );
 }
 
 function GitManagerHost({
@@ -367,7 +376,9 @@ function GitManagerHost({
       : options[0]) ??
     null;
 
-  const [engine, setEngine] = useState<"checking" | "bridge" | "fallback">("checking");
+  const [engine, setEngine] = useState<"checking" | "bridge" | "fallback">(() =>
+    getCachedBridgeHealth() ? "bridge" : "checking",
+  );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- probe localhost companion bridge once when mounted
   useEffect(() => {
@@ -473,10 +484,21 @@ function SourceTreeGitManager({
   onSelectCwd: (cwd: string) => void;
   onBridgeLost: () => void;
 }) {
-  const [overview, setOverview] = useState<BridgeGitOverview | null>(null);
-  const [commits, setCommits] = useState<readonly BridgeGitCommit[]>([]);
-  const [hasMore, setHasMore] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const initialOverview = getCachedGitOverview(cwd);
+  const initialGraph = getCachedGitGraph({
+    cwd,
+    limit: 120,
+    skip: 0,
+    allBranches: true,
+    includeCheckpoints: false,
+  });
+  const [overview, setOverview] = useState<BridgeGitOverview | null>(() => initialOverview);
+  const [commits, setCommits] = useState<readonly BridgeGitCommit[]>(
+    () => initialGraph?.commits ?? [],
+  );
+  const [hasMore, setHasMore] = useState<boolean>(() => initialGraph?.hasMore ?? false);
+  const [loading, setLoading] = useState<boolean>(() => !initialOverview || !initialGraph);
+  const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [view, setView] = useState<"history" | "status">("history");
@@ -485,7 +507,9 @@ function SourceTreeGitManager({
   const [searchInput, setSearchInput] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFileFilter, setStatusFileFilter] = useState("");
-  const [selectedCommitSha, setSelectedCommitSha] = useState<string | null>(null);
+  const [selectedCommitSha, setSelectedCommitSha] = useState<string | null>(
+    () => initialGraph?.commits[0]?.sha ?? null,
+  );
   const [commitDetail, setCommitDetail] = useState<BridgeGitCommitDetail["commit"] | null>(null);
   const [selectedCommitFile, setSelectedCommitFile] = useState<string | null>(null);
   const [bodyExpanded, setBodyExpanded] = useState(false);
@@ -513,6 +537,7 @@ function SourceTreeGitManager({
   const commitBoxRef = useRef<HTMLTextAreaElement | null>(null);
   const commitRowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const historyStackRef = useRef<HTMLDivElement | null>(null);
+  const loadedOverviewCwdRef = useRef<string | null>(initialOverview ? cwd : null);
 
   const nowMinute = useNowMinute();
   const nowMs = Date.parse(`${nowMinute}:00.000Z`);
@@ -544,32 +569,63 @@ function SourceTreeGitManager({
 
   const reload = async (opts?: { readonly skip?: number; readonly append?: boolean }) => {
     setLoadError(null);
+    setRefreshing(true);
+    const graphInput = {
+      cwd,
+      limit: 120,
+      skip: opts?.skip ?? 0,
+      ...(scopedBranch ? { branch: scopedBranch } : { allBranches }),
+      includeCheckpoints,
+      ...(searchQuery ? { search: searchQuery } : {}),
+    };
     try {
-      const ov = await fetchGitOverview(cwd);
+      if (opts?.append) {
+        const graph = await fetchGitGraph(graphInput);
+        setHasMore(graph.hasMore);
+        setCommits((prev) => [...prev, ...graph.commits]);
+        return;
+      }
+      const [ovResult, graphResult] = await Promise.allSettled([
+        fetchGitOverview(cwd),
+        fetchGitGraph(graphInput),
+      ]);
+      if (ovResult.status === "rejected") {
+        if (ovResult.reason instanceof TypeError) {
+          onBridgeLost();
+          return;
+        }
+        setLoadError(
+          ovResult.reason instanceof Error ? ovResult.reason.message : "Failed to load Git state",
+        );
+        return;
+      }
+      const ov = ovResult.value;
+      loadedOverviewCwdRef.current = cwd;
       setOverview(ov);
       if (!ov.isRepo) {
         setCommits([]);
         setHasMore(false);
         return;
       }
-      const graph = await fetchGitGraph({
-        cwd,
-        limit: 120,
-        skip: opts?.skip ?? 0,
-        ...(scopedBranch ? { branch: scopedBranch } : { allBranches }),
-        includeCheckpoints,
-        ...(searchQuery ? { search: searchQuery } : {}),
-      });
-      setHasMore(graph.hasMore);
-      setCommits((prev) => (opts?.append ? [...prev, ...graph.commits] : graph.commits));
       setSelectedFile((prev) => reconcileSelectedFile(prev, ov.status));
-      if (!opts?.append) {
-        setSelectedCommitSha((prev) =>
-          prev && graph.commits.some((c) => c.sha === prev)
-            ? prev
-            : (graph.commits[0]?.sha ?? null),
+      if (graphResult.status === "rejected") {
+        if (graphResult.reason instanceof TypeError) {
+          onBridgeLost();
+          return;
+        }
+        setLoadError(
+          graphResult.reason instanceof Error
+            ? graphResult.reason.message
+            : "Failed to load commit graph",
         );
+        return;
       }
+      const graph = graphResult.value;
+      setHasMore(graph.hasMore);
+      setCommits(graph.commits);
+      setSelectedCommitSha((prev) =>
+        prev && graph.commits.some((c) => c.sha === prev) ? prev : (graph.commits[0]?.sha ?? null),
+      );
       setRefreshNonce((n) => n + 1);
     } catch (err) {
       if (err instanceof TypeError) {
@@ -579,6 +635,7 @@ function SourceTreeGitManager({
       setLoadError(err instanceof Error ? err.message : "Failed to load Git state");
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   };
 
@@ -588,41 +645,114 @@ function SourceTreeGitManager({
     onBridgeLostRef.current = onBridgeLost;
   }, [onBridgeLost]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches git overview and DAG from localhost companion bridge
+  const graphInputKey = `${cwd}|${scopedBranch ?? ""}|${allBranches ? "1" : "0"}|${includeCheckpoints ? "1" : "0"}|${searchQuery}`;
+  const [hydratedGraphKey, setHydratedGraphKey] = useState(graphInputKey);
+  if (hydratedGraphKey !== graphInputKey) {
+    setHydratedGraphKey(graphInputKey);
+    const cachedGraph = getCachedGitGraph({
+      cwd,
+      limit: 120,
+      skip: 0,
+      ...(scopedBranch ? { branch: scopedBranch } : { allBranches }),
+      includeCheckpoints,
+      ...(searchQuery ? { search: searchQuery } : {}),
+    });
+    if (cachedGraph) {
+      setCommits(cachedGraph.commits);
+      setHasMore(cachedGraph.hasMore);
+      setSelectedCommitSha((prev) =>
+        prev && cachedGraph.commits.some((c) => c.sha === prev)
+          ? prev
+          : (cachedGraph.commits[0]?.sha ?? null),
+      );
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
+    setRefreshing(true);
+  }
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches git overview and DAG in parallel from localhost companion bridge
   useEffect(() => {
     let cancelled = false;
     const abortController = new AbortController();
+    const graphInput = {
+      cwd,
+      limit: 120,
+      skip: 0,
+      ...(scopedBranch ? { branch: scopedBranch } : { allBranches }),
+      includeCheckpoints,
+      ...(searchQuery ? { search: searchQuery } : {}),
+    };
+    const needOverview = loadedOverviewCwdRef.current !== cwd;
+
     void (async () => {
       try {
-        const ov = await fetchGitOverview(cwd, abortController.signal);
-        if (cancelled) return;
-        setOverview(ov);
-        setLoadError(null);
-        if (!ov.isRepo) {
-          setCommits([]);
-          setHasMore(false);
+        if (!needOverview) {
+          const graph = await fetchGitGraph(graphInput, abortController.signal);
+          if (cancelled) return;
+          setLoadError(null);
+          setHasMore(graph.hasMore);
+          setCommits(graph.commits);
+          setSelectedCommitSha((prev) =>
+            prev && graph.commits.some((c) => c.sha === prev)
+              ? prev
+              : (graph.commits[0]?.sha ?? null),
+          );
           return;
         }
-        const graph = await fetchGitGraph(
-          {
-            cwd,
-            limit: 120,
-            skip: 0,
-            ...(scopedBranch ? { branch: scopedBranch } : { allBranches }),
-            includeCheckpoints,
-            ...(searchQuery ? { search: searchQuery } : {}),
-          },
-          abortController.signal,
-        );
-        if (cancelled) return;
-        setHasMore(graph.hasMore);
-        setCommits(graph.commits);
-        setSelectedFile((prev) => reconcileSelectedFile(prev, ov.status));
-        setSelectedCommitSha((prev) =>
-          prev && graph.commits.some((c) => c.sha === prev)
-            ? prev
-            : (graph.commits[0]?.sha ?? null),
-        );
+        const [ovResult, graphResult] = await Promise.allSettled([
+          fetchGitOverview(cwd, abortController.signal),
+          fetchGitGraph(graphInput, abortController.signal),
+        ]);
+        if (cancelled || abortController.signal.aborted) return;
+
+        let nextError: string | null = null;
+        let isRepo = true;
+        if (ovResult.status === "fulfilled") {
+          const ov = ovResult.value;
+          loadedOverviewCwdRef.current = cwd;
+          isRepo = ov.isRepo;
+          setOverview(ov);
+          if (!ov.isRepo) {
+            setCommits([]);
+            setHasMore(false);
+          } else {
+            setSelectedFile((prev) => reconcileSelectedFile(prev, ov.status));
+          }
+        } else {
+          if (ovResult.reason instanceof TypeError) {
+            onBridgeLostRef.current();
+            return;
+          }
+          nextError =
+            ovResult.reason instanceof Error ? ovResult.reason.message : "Failed to load Git state";
+        }
+
+        if (isRepo) {
+          if (graphResult.status === "fulfilled") {
+            const graph = graphResult.value;
+            setHasMore(graph.hasMore);
+            setCommits(graph.commits);
+            setSelectedCommitSha((prev) =>
+              prev && graph.commits.some((c) => c.sha === prev)
+                ? prev
+                : (graph.commits[0]?.sha ?? null),
+            );
+          } else {
+            if (graphResult.reason instanceof TypeError) {
+              onBridgeLostRef.current();
+              return;
+            }
+            nextError =
+              nextError ??
+              (graphResult.reason instanceof Error
+                ? graphResult.reason.message
+                : "Failed to load commit graph");
+          }
+        }
+
+        setLoadError(nextError);
       } catch (err) {
         if (cancelled || abortController.signal.aborted) return;
         if (err instanceof TypeError) {
@@ -631,7 +761,10 @@ function SourceTreeGitManager({
         }
         setLoadError(err instanceof Error ? err.message : "Failed to load Git state");
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     })();
     return () => {
@@ -1137,7 +1270,7 @@ function SourceTreeGitManager({
           disabled={busy}
           onClick={() => void reload()}
         >
-          <RefreshCwIcon className={loading || busy ? "animate-spin" : undefined} />
+          <RefreshCwIcon className={loading || refreshing || busy ? "animate-spin" : undefined} />
         </Button>
       </div>
     </div>
@@ -2059,6 +2192,16 @@ function SourceTreeGitManager({
                 </div>
               </div>
 
+              {loadError && overview ? (
+                <div className="flex items-center gap-2 border-b border-destructive/30 bg-destructive/10 px-3 py-1.5 text-xs text-destructive">
+                  <AlertCircleIcon className="size-3.5 shrink-0" />
+                  <span className="min-w-0 flex-1 truncate">{loadError}</span>
+                  <Button variant="outline" size="xs" onClick={() => void reload()}>
+                    Retry
+                  </Button>
+                </div>
+              ) : null}
+
               <div
                 className="harness-st-upper harness-scroll"
                 style={{ flex: `0 0 ${splitPercent}%` }}
@@ -2245,6 +2388,12 @@ function SourceTreeGitManager({
                       </div>
                     );
                   })}
+                  {loading && commits.length === 0 ? (
+                    <div className="flex items-center justify-center gap-2 p-6 text-xs text-muted-foreground">
+                      <RefreshCwIcon className="size-3.5 animate-spin" />
+                      <span>Loading commit history…</span>
+                    </div>
+                  ) : null}
                   {commits.length === 0 && !loading ? (
                     <p className="p-4 text-center text-xs text-muted-foreground">
                       No commits found.

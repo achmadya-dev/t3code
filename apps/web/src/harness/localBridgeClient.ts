@@ -248,14 +248,31 @@ export function isLspSupportedPath(filePath: string): boolean {
   return lspExtGroup(filePath) !== null;
 }
 
+export interface FetchGitGraphInput {
+  readonly cwd: string;
+  readonly limit?: number;
+  readonly skip?: number;
+  readonly branch?: string;
+  readonly allBranches?: boolean;
+  readonly includeCheckpoints?: boolean;
+  readonly search?: string;
+  readonly author?: string;
+  readonly filePath?: string;
+}
+
 const DEFAULT_BRIDGE_URL = "http://127.0.0.1:47391";
 const BRIDGE_URL_STORAGE_KEY = "t3code:harness-bridge-url";
 const HEALTH_CACHE_MS = 15_000;
 const WARMUP_CACHE_MS = 5 * 60_000;
 const LSP_RESULT_CACHE_MS = 30_000;
 const LSP_RESULT_CACHE_MAX = 150;
+const GIT_CACHE_MAX = 40;
 
 let cachedHealth: { readonly value: BridgeHealth | null; readonly expiresAt: number } | null = null;
+const gitOverviewCache = new Map<string, BridgeGitOverview>();
+const gitGraphCache = new Map<string, BridgeGitGraphResult>();
+const inflightGitOverview = new Map<string, Promise<BridgeGitOverview>>();
+const inflightGitGraph = new Map<string, Promise<BridgeGitGraphResult>>();
 const warmedLspCache = new Map<
   string,
   { readonly result: BridgeLspWarmupResult; readonly expiresAt: number }
@@ -335,6 +352,83 @@ export function getBridgeBaseUrl(): string {
     // Ignore storage access errors.
   }
   return DEFAULT_BRIDGE_URL;
+}
+
+function writeBoundedMap<T>(map: Map<string, T>, key: string, value: T, max: number): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > max) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+function gitGraphCacheKey(input: FetchGitGraphInput): string {
+  return [
+    input.cwd,
+    input.branch ?? "",
+    input.allBranches === false ? "0" : "1",
+    input.includeCheckpoints ? "1" : "0",
+    input.search ?? "",
+    input.author ?? "",
+    input.filePath ?? "",
+    String(input.limit ?? 150),
+    String(input.skip ?? 0),
+  ].join("|");
+}
+
+function awaitWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.reject(new DOMException("Aborted", "AbortError"));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+export function getCachedBridgeHealth(): BridgeHealth | null {
+  if (cachedHealth && cachedHealth.expiresAt > Date.now()) {
+    return cachedHealth.value;
+  }
+  return null;
+}
+
+export function getCachedGitOverview(cwd: string): BridgeGitOverview | null {
+  return gitOverviewCache.get(cwd) ?? null;
+}
+
+export function getCachedGitGraph(input: FetchGitGraphInput): BridgeGitGraphResult | null {
+  return gitGraphCache.get(gitGraphCacheKey(input)) ?? null;
+}
+
+export function invalidateGitCache(cwd?: string): void {
+  if (!cwd) {
+    gitOverviewCache.clear();
+    gitGraphCache.clear();
+    return;
+  }
+  gitOverviewCache.delete(cwd);
+  const prefix = `${cwd}|`;
+  for (const key of gitGraphCache.keys()) {
+    if (key.startsWith(prefix)) {
+      gitGraphCache.delete(key);
+    }
+  }
 }
 
 export function resetBridgeHealthCache(): void {
@@ -419,26 +513,53 @@ async function postBridge<T>(
   }
 }
 
-export const gitInit = (input: { readonly cwd: string }) =>
-  postBridge<BridgeGitActionResult>("/api/git/init", input);
+async function mutateGit<T extends { readonly cwd: string }>(
+  route: string,
+  input: T,
+  timeoutMs?: number,
+) {
+  const result = await postBridge<BridgeGitActionResult>(route, input, timeoutMs);
+  invalidateGitCache(input.cwd);
+  return result;
+}
 
-export const fetchGitOverview = (cwd: string, signal?: AbortSignal) =>
-  postBridge<BridgeGitOverview>("/api/git/overview", { cwd }, 30_000, signal);
+export const gitInit = (input: { readonly cwd: string }) => mutateGit("/api/git/init", input);
 
-export const fetchGitGraph = (
-  input: {
-    readonly cwd: string;
-    readonly limit?: number;
-    readonly skip?: number;
-    readonly branch?: string;
-    readonly allBranches?: boolean;
-    readonly includeCheckpoints?: boolean;
-    readonly search?: string;
-    readonly author?: string;
-    readonly filePath?: string;
-  },
+export function fetchGitOverview(cwd: string, signal?: AbortSignal): Promise<BridgeGitOverview> {
+  let shared = inflightGitOverview.get(cwd);
+  if (!shared) {
+    shared = postBridge<BridgeGitOverview>("/api/git/overview", { cwd }, 30_000)
+      .then((data) => {
+        writeBoundedMap(gitOverviewCache, cwd, data, GIT_CACHE_MAX);
+        return data;
+      })
+      .finally(() => {
+        inflightGitOverview.delete(cwd);
+      });
+    inflightGitOverview.set(cwd, shared);
+  }
+  return awaitWithAbort(shared, signal);
+}
+
+export function fetchGitGraph(
+  input: FetchGitGraphInput,
   signal?: AbortSignal,
-) => postBridge<BridgeGitGraphResult>("/api/git/graph", input, 30_000, signal);
+): Promise<BridgeGitGraphResult> {
+  const key = gitGraphCacheKey(input);
+  let shared = inflightGitGraph.get(key);
+  if (!shared) {
+    shared = postBridge<BridgeGitGraphResult>("/api/git/graph", { ...input }, 30_000)
+      .then((data) => {
+        writeBoundedMap(gitGraphCache, key, data, GIT_CACHE_MAX);
+        return data;
+      })
+      .finally(() => {
+        inflightGitGraph.delete(key);
+      });
+    inflightGitGraph.set(key, shared);
+  }
+  return awaitWithAbort(shared, signal);
+}
 
 export const fetchGitCommitDetail = (cwd: string, sha: string) =>
   postBridge<BridgeGitCommitDetail>("/api/git/commit-detail", { cwd, sha });
@@ -456,34 +577,34 @@ export const gitStage = (input: {
   readonly cwd: string;
   readonly paths?: readonly string[];
   readonly all?: boolean;
-}) => postBridge<BridgeGitActionResult>("/api/git/stage", input);
+}) => mutateGit("/api/git/stage", input);
 
 export const gitUnstage = (input: {
   readonly cwd: string;
   readonly paths?: readonly string[];
   readonly all?: boolean;
-}) => postBridge<BridgeGitActionResult>("/api/git/unstage", input);
+}) => mutateGit("/api/git/unstage", input);
 
 export const gitDiscard = (input: {
   readonly cwd: string;
   readonly paths: readonly string[];
   readonly untracked?: boolean;
-}) => postBridge<BridgeGitActionResult>("/api/git/discard", input);
+}) => mutateGit("/api/git/discard", input);
 
 export const gitCommit = (input: {
   readonly cwd: string;
   readonly message: string;
   readonly amend?: boolean;
-}) => postBridge<BridgeGitActionResult>("/api/git/commit", input);
+}) => mutateGit("/api/git/commit", input);
 
 export const gitFetch = (input: {
   readonly cwd: string;
   readonly remote?: string;
   readonly prune?: boolean;
-}) => postBridge<BridgeGitActionResult>("/api/git/fetch", input, 60_000);
+}) => mutateGit("/api/git/fetch", input, 60_000);
 
 export const gitPull = (input: { readonly cwd: string; readonly rebase?: boolean }) =>
-  postBridge<BridgeGitActionResult>("/api/git/pull", input, 60_000);
+  mutateGit("/api/git/pull", input, 60_000);
 
 export const gitPush = (input: {
   readonly cwd: string;
@@ -491,13 +612,13 @@ export const gitPush = (input: {
   readonly branch?: string;
   readonly setUpstream?: boolean;
   readonly forceWithLease?: boolean;
-}) => postBridge<BridgeGitActionResult>("/api/git/push", input, 60_000);
+}) => mutateGit("/api/git/push", input, 60_000);
 
 export const gitCheckout = (input: {
   readonly cwd: string;
   readonly target: string;
   readonly createBranch?: string;
-}) => postBridge<BridgeGitActionResult>("/api/git/checkout", input);
+}) => mutateGit("/api/git/checkout", input);
 
 export const gitBranchAction = (input: {
   readonly cwd: string;
@@ -506,35 +627,35 @@ export const gitBranchAction = (input: {
   readonly startPoint?: string;
   readonly newName?: string;
   readonly force?: boolean;
-}) => postBridge<BridgeGitActionResult>("/api/git/branch", input);
+}) => mutateGit("/api/git/branch", input);
 
 export const gitMerge = (input: {
   readonly cwd: string;
   readonly ref?: string;
   readonly noFf?: boolean;
   readonly abort?: boolean;
-}) => postBridge<BridgeGitActionResult>("/api/git/merge", input);
+}) => mutateGit("/api/git/merge", input);
 
 export const gitRebase = (input: {
   readonly cwd: string;
   readonly onto?: string;
   readonly action?: "start" | "abort" | "continue";
-}) => postBridge<BridgeGitActionResult>("/api/git/rebase", input);
+}) => mutateGit("/api/git/rebase", input);
 
 export const gitCherryPick = (input: {
   readonly cwd: string;
   readonly sha?: string;
   readonly abort?: boolean;
-}) => postBridge<BridgeGitActionResult>("/api/git/cherry-pick", input);
+}) => mutateGit("/api/git/cherry-pick", input);
 
 export const gitRevert = (input: { readonly cwd: string; readonly sha: string }) =>
-  postBridge<BridgeGitActionResult>("/api/git/revert", input);
+  mutateGit("/api/git/revert", input);
 
 export const gitReset = (input: {
   readonly cwd: string;
   readonly sha: string;
   readonly mode: "soft" | "mixed" | "hard";
-}) => postBridge<BridgeGitActionResult>("/api/git/reset", input);
+}) => mutateGit("/api/git/reset", input);
 
 export const gitStash = (input: {
   readonly cwd: string;
@@ -542,7 +663,7 @@ export const gitStash = (input: {
   readonly message?: string;
   readonly includeUntracked?: boolean;
   readonly ref?: string;
-}) => postBridge<BridgeGitActionResult>("/api/git/stash", input);
+}) => mutateGit("/api/git/stash", input);
 
 export const gitTag = (input: {
   readonly cwd: string;
@@ -550,7 +671,7 @@ export const gitTag = (input: {
   readonly name: string;
   readonly sha?: string;
   readonly message?: string;
-}) => postBridge<BridgeGitActionResult>("/api/git/tag", input);
+}) => mutateGit("/api/git/tag", input);
 
 export async function warmupLsp(input: {
   readonly cwd: string;
