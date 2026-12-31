@@ -869,8 +869,17 @@ export function HarnessSqlWorkspace({ mode = "page" }: HarnessSqlWorkspaceProps)
         setBridgeError(null);
         return;
       }
+      if (!health.sqlCapabilities) {
+        setBridgePhase("offline");
+        setBridgeError(
+          "Local bridge is running an older version without SQL support. Restart T3HarnessBridge and click Retry.",
+        );
+        return;
+      }
       try {
-        const [caps, connRes] = await Promise.all([fetchSqlCapabilities(), listSqlConnections()]);
+        const caps = await fetchSqlCapabilities();
+        if (cancelled) return;
+        const connRes = await listSqlConnections();
         if (cancelled) return;
         setCapabilities(caps);
         setConnections(connRes.connections);
@@ -886,6 +895,15 @@ export function HarnessSqlWorkspace({ mode = "page" }: HarnessSqlWorkspaceProps)
           setTokenPath(err.tokenPath ?? null);
           setBridgePhase("auth-required");
           setBridgeError(null);
+        } else if (
+          err instanceof TypeError ||
+          (err instanceof Error && err.message.includes("Failed to fetch"))
+        ) {
+          const originInfo = typeof window !== "undefined" ? window.location.origin : "unknown";
+          setBridgePhase("offline");
+          setBridgeError(
+            `Bridge /health is reachable, but /api/sql/* failed (${err instanceof Error ? err.message : "network/CORS error"}) from origin "${originInfo}". Check bridge CORS/origin settings or restart T3HarnessBridge.`,
+          );
         } else {
           setBridgePhase("offline");
           setBridgeError(err instanceof Error ? err.message : "Failed to initialize SQL bridge.");

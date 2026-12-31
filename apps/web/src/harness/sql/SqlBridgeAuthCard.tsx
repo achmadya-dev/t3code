@@ -24,7 +24,7 @@ import {
 } from "./sqlBridgeClient";
 import type { SqlCapabilities } from "./types";
 
-const DEFAULT_TOKEN_PATH = "%LOCALAPPDATA%\\t3-harness-bridge\\bridge.token";
+const DEFAULT_TOKEN_PATH = "$env:LOCALAPPDATA\\t3-harness-bridge\\bridge.token";
 
 export interface SqlBridgeAuthCardProps {
   readonly status: "offline" | "auth-required" | "connected";

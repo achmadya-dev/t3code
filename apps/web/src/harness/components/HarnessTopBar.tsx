@@ -4,13 +4,7 @@ import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { ISSUE_LIST_MAX_EXCLUDED_PROJECTS } from "@t3tools/contracts/issue";
 import { useNavigate } from "@tanstack/react-router";
-import {
-  CircleDotIcon,
-  DatabaseIcon,
-  EllipsisIcon,
-  GitGraphIcon,
-  PanelRightIcon,
-} from "lucide-react";
+import { CircleDotIcon, EllipsisIcon, GitGraphIcon, PanelRightIcon } from "lucide-react";
 import { memo } from "react";
 
 import { readIssueListPreferences } from "../../components/issue/issueListPreferences";
@@ -18,7 +12,6 @@ import { PullRequestGlyph } from "../../components/pullRequest/pullRequestIcons"
 import { readPullRequestListPreferences } from "../../components/pullRequest/pullRequestListPreferences";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu";
 import { SharedTooltipTrigger } from "../../components/ui/shared-tooltip";
-import { useRightPanelStore } from "../../rightPanelStore";
 import { useProjects } from "../../state/entities";
 import { useHarnessStore } from "../harnessStore";
 
@@ -160,11 +153,6 @@ export const HarnessTopBar = memo(function HarnessTopBar({
             </MenuItem>
             <MenuItem onClick={() => open("git-graph", { threadRef: activeThreadRef })}>
               <GitGraphIcon /> Git Graph
-            </MenuItem>
-            <MenuItem
-              onClick={() => useRightPanelStore.getState().open(activeThreadRef, "harness-sql")}
-            >
-              <DatabaseIcon /> SQL Editor
             </MenuItem>
             {isServerThread ? (
               <MenuItem onClick={() => open("worker", { threadRef: activeThreadRef })}>
